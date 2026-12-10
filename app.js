@@ -4199,12 +4199,45 @@
     renderAll();
   }
 
+  function mergeStates(localSt, remoteSt) {
+    const merged = clone(localSt);
+    const localMenuIds = new Set((merged.menus || []).map(m => m.id));
+    (remoteSt.menus || []).forEach(rm => {
+      if (!localMenuIds.has(rm.id)) {
+        merged.menus.push(clone(rm));
+      }
+    });
+
+    const localDishIds = new Set((merged.customDishes || []).map(d => d.id));
+    if (!Array.isArray(merged.customDishes)) merged.customDishes = [];
+    (remoteSt.customDishes || []).forEach(rd => {
+      if (!localDishIds.has(rd.id)) {
+        merged.customDishes.push(clone(rd));
+      }
+    });
+
+    const localFoodNames = new Set(
+      (merged.catalog || []).map(f => String(f.name || '').trim().toLowerCase())
+    );
+    if (!Array.isArray(merged.catalog)) merged.catalog = clone(window.FOOD_CATALOG);
+    (remoteSt.catalog || []).forEach(rf => {
+      const k = String(rf.name || '').trim().toLowerCase();
+      if (k && !localFoodNames.has(k)) {
+        merged.catalog.push(clone(rf));
+      }
+    });
+
+    merged.updatedAt = Date.now();
+    return merged;
+  }
+
   function scheduleCloudPush() {
     if (!cloudConfig.token || !cloudConfig.gistId || !cloudConfig.autoSync) return;
     if (cloudPushTimer) clearTimeout(cloudPushTimer);
     cloudState = 'syncing';
     updateCloudUiIndicator();
     cloudPushTimer = setTimeout(async () => {
+      cloudPushTimer = null;
       try {
         await pushStateToGist(cloudConfig.token, cloudConfig.gistId);
         cloudConfig.lastSyncAt = Date.now();
@@ -4217,11 +4250,15 @@
         cloudLastError = err.message || 'Error al subir cambios';
         updateCloudUiIndicator();
       }
-    }, 2500);
+    }, 1200);
   }
 
   async function syncCloudSmart({ silent = false } = {}) {
     if (!cloudConfig.token || !cloudConfig.gistId) return;
+    if (cloudPushTimer) {
+      clearTimeout(cloudPushTimer);
+      cloudPushTimer = null;
+    }
     cloudState = 'syncing';
     updateCloudUiIndicator();
     try {
@@ -4298,8 +4335,9 @@
 
           <div class="cloud-actions-row">
             <button type="button" class="btn btn-primary" id="clSyncSmart">🔄 Sincronizar ahora</button>
-            <button type="button" class="btn btn-soft" id="clForcePush">⬆️ Subir esta PC a la nube</button>
-            <button type="button" class="btn btn-ghost" id="clForcePull">⬇️ Descargar desde la nube</button>
+            <button type="button" class="btn btn-soft" id="clMergeBoth" title="Conserva todos los menús y platillos de esta PC más los de la nube">🔀 Combinar ambos</button>
+            <button type="button" class="btn btn-ghost" id="clForcePush">⬆️ Subir esta PC</button>
+            <button type="button" class="btn btn-ghost" id="clForcePull">⬇️ Descargar de la nube</button>
           </div>
 
           <div class="ref-box" style="margin-top:16px;justify-content:space-between;">
@@ -4351,8 +4389,39 @@
             openCloudSyncModal();
           });
 
+          body.querySelector('#clMergeBoth').addEventListener('click', async () => {
+            if (cloudPushTimer) {
+              clearTimeout(cloudPushTimer);
+              cloudPushTimer = null;
+            }
+            cloudState = 'syncing';
+            updateCloudUiIndicator();
+            try {
+              const remote = await fetchRemoteGistState(cloudConfig.token, cloudConfig.gistId);
+              const merged = mergeStates(state, remote.state);
+              applyRemoteState(merged, merged.updatedAt);
+              await pushStateToGist(cloudConfig.token, cloudConfig.gistId);
+              cloudConfig.lastSyncAt = Date.now();
+              cloudState = 'synced';
+              cloudLastError = '';
+              saveCloudConfig();
+              updateCloudUiIndicator();
+              showToast('🔀 Menús y platillos combinados y subidos a la nube');
+              openCloudSyncModal();
+            } catch (err) {
+              cloudState = 'error';
+              cloudLastError = err.message;
+              updateCloudUiIndicator();
+              showToast(`Error: ${err.message}`);
+            }
+          });
+
           body.querySelector('#clForcePush').addEventListener('click', async () => {
             if (!confirm('¿Sobrescribir el respaldo de la nube con los datos actuales de este navegador?')) return;
+            if (cloudPushTimer) {
+              clearTimeout(cloudPushTimer);
+              cloudPushTimer = null;
+            }
             cloudState = 'syncing';
             updateCloudUiIndicator();
             try {
@@ -4376,6 +4445,10 @@
 
           body.querySelector('#clForcePull').addEventListener('click', async () => {
             if (!confirm('¿Reemplazar los datos de este navegador con los que están guardados en la nube?')) return;
+            if (cloudPushTimer) {
+              clearTimeout(cloudPushTimer);
+              cloudPushTimer = null;
+            }
             cloudState = 'syncing';
             updateCloudUiIndicator();
             try {
@@ -4431,15 +4504,75 @@
               if (existing) {
                 gistId = existing.id;
                 const remote = await fetchRemoteGistState(token, gistId);
-                const localTs = Number(state.updatedAt) || 0;
+                const localNames = (state.menus || []).map(m => m.shortTitle || m.title).join(', ');
+                const remoteNames = (remote.state.menus || []).map(m => m.shortTitle || m.title).join(', ');
+                const localCustomCount = (state.customDishes || []).length;
+                const remoteCustomCount = (remote.state.customDishes || []).length;
 
-                if (localTs === 0 || remote.updatedAt >= localTs) {
-                  applyRemoteState(remote.state, remote.updatedAt);
-                  statusMsg = `☁️ Conectado (@${username}) — tus menús de la nube se cargaron`;
-                } else {
-                  await pushStateToGist(token, gistId);
-                  statusMsg = `☁️ Conectado (@${username}) — cambios locales subidos a tu Gist privado`;
-                }
+                // Mostrar selector seguro para no sobrescribir nunca menús nuevos por accidente
+                openModal({
+                  title: `☁️ Respaldo encontrado en @${username}`,
+                  wide: true,
+                  bodyHtml: `
+                    <p style="margin-top:0;font-size:0.85rem;color:var(--text-muted);">
+                      Ya existe un respaldo privado en tu cuenta de GitHub. Elige cómo quieres sincronizar sin perder datos:
+                    </p>
+                    <div class="form-grid" style="margin-bottom:14px;">
+                      <div class="goals-section" style="margin-bottom:0;">
+                        <strong style="display:block;margin-bottom:5px;">💻 En este navegador</strong>
+                        <div style="font-size:0.82rem;color:var(--text-muted);">
+                          <div><b>${state.menus.length} menús:</b> ${escHtml(localNames)}</div>
+                          <div><b>${localCustomCount}</b> platillos en Mis Platillos</div>
+                        </div>
+                      </div>
+                      <div class="goals-section" style="margin-bottom:0;">
+                        <strong style="display:block;margin-bottom:5px;">☁️ En tu GitHub Gist</strong>
+                        <div style="font-size:0.82rem;color:var(--text-muted);">
+                          <div><b>${remote.state.menus.length} menús:</b> ${escHtml(remoteNames)}</div>
+                          <div><b>${remoteCustomCount}</b> platillos en Mis Platillos</div>
+                        </div>
+                      </div>
+                    </div>
+                  `,
+                  footerHtml: `
+                    <button class="btn btn-ghost" id="chPull">⬇️ Usar solo la nube</button>
+                    <button class="btn btn-soft" id="chPush">⬆️ Subir solo esta PC</button>
+                    <button class="btn btn-primary" id="chMerge">🔀 Combinar ambos (Recomendado)</button>
+                  `,
+                  onOpen: (_, ftr) => {
+                    const finalize = async mode => {
+                      try {
+                        if (mode === 'pull') {
+                          applyRemoteState(remote.state, remote.updatedAt);
+                          statusMsg = `⬇️ Conectado (@${username}) — datos descargados de la nube`;
+                        } else if (mode === 'push') {
+                          state.updatedAt = Date.now();
+                          saveState({ skipCloud: true, skipTimestamp: true });
+                          await pushStateToGist(token, gistId);
+                          statusMsg = `⬆️ Conectado (@${username}) — datos de esta PC subidos`;
+                        } else {
+                          const merged = mergeStates(state, remote.state);
+                          applyRemoteState(merged, merged.updatedAt);
+                          await pushStateToGist(token, gistId);
+                          statusMsg = `🔀 Conectado (@${username}) — menús combinados y sincronizados`;
+                        }
+                        cloudConfig = { token, gistId, username, autoSync: true, lastSyncAt: Date.now() };
+                        cloudState = 'synced';
+                        cloudLastError = '';
+                        saveCloudConfig();
+                        updateCloudUiIndicator();
+                        closeModal();
+                        showToast(statusMsg);
+                      } catch (e) {
+                        showToast(`Error: ${e.message}`);
+                      }
+                    };
+                    ftr.querySelector('#chPull').addEventListener('click', () => finalize('pull'));
+                    ftr.querySelector('#chPush').addEventListener('click', () => finalize('push'));
+                    ftr.querySelector('#chMerge').addEventListener('click', () => finalize('merge'));
+                  }
+                });
+                return;
               } else {
                 gistId = await pushStateToGist(token, '');
                 statusMsg = `☁️ Respaldo privado creado en @${username}`;
