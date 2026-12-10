@@ -201,6 +201,40 @@ button, input, select, textarea {
   flex-wrap: wrap;
 }
 
+.brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mobile-menu-toggle {
+  display: none;
+}
+
+.mobile-menu-picker {
+  display: none;
+}
+
+.mobile-menu-select {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--primary-text);
+  background: var(--input-bg);
+  color: var(--text);
+  font-weight: 700;
+  font-size: 0.9rem;
+  outline: none;
+}
+
+.mobile-add-menu-btn {
+  height: 38px;
+  flex-shrink: 0;
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -2333,6 +2367,93 @@ button, input, select, textarea {
 
 /* Responsive */
 @media (max-width: 780px) {
+  .topbar-inner {
+    padding: 10px 14px 8px;
+    gap: 8px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .brand-row {
+    width: 100%;
+  }
+
+  .brand-logo {
+    width: 34px;
+    height: 34px;
+    font-size: 18px;
+    border-radius: 10px;
+  }
+
+  .brand h1 {
+    font-size: 1.02rem;
+  }
+
+  .brand-sub {
+    display: none;
+  }
+
+  .mobile-menu-toggle {
+    display: inline-flex;
+    padding: 6px 11px;
+    font-size: 0.82rem;
+    flex-shrink: 0;
+  }
+
+  .mobile-menu-toggle.open {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #ffffff;
+  }
+
+  .topbar-actions {
+    display: none;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 10px 0 4px;
+    border-top: 1px solid var(--border);
+  }
+
+  .topbar-actions.mobile-open {
+    display: grid;
+    animation: modalIn 0.14s ease-out;
+  }
+
+  .topbar-actions .theme-switcher {
+    grid-column: 1 / -1;
+    justify-content: center;
+  }
+
+  .topbar-actions .btn {
+    width: 100%;
+    justify-content: flex-start;
+    padding: 9px 11px;
+  }
+
+  .topbar-actions .btn-label {
+    display: inline;
+  }
+
+  .day-tabs-wrap {
+    padding: 0 14px 10px;
+    overflow: visible;
+  }
+
+  .day-tabs {
+    display: none;
+  }
+
+  .mobile-menu-picker {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .container {
+    padding: 14px 14px 64px;
+  }
+
   .dash-main {
     flex-direction: column;
     align-items: stretch;
@@ -2348,10 +2469,6 @@ button, input, select, textarea {
 
   .goal-box {
     align-items: flex-start;
-  }
-
-  .btn-label {
-    display: none;
   }
 
   .ingredients-table thead {

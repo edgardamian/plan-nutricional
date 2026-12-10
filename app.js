@@ -437,6 +437,17 @@
     });
 
     document.getElementById('btnAddMenuTab').addEventListener('click', openNewMenuModal);
+
+    // Sincronizar selector desplegable móvil
+    const mobileSel = document.getElementById('mobileMenuSelect');
+    if (mobileSel) {
+      mobileSel.innerHTML = state.menus
+        .map(menu => {
+          const totals = calcMenu(menu);
+          return `<option value="${menu.id}" ${menu.id === state.activeMenuId ? 'selected' : ''}>${escHtml(menu.title)} — ${fmt(totals.kcal)} kcal</option>`;
+        })
+        .join('');
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -516,10 +527,14 @@
     document.getElementById('barC').style.width = `${cPct}%`;
     document.getElementById('barG').style.width = `${gPct}%`;
 
-    // Tab pill for active day
+    // Tab pill for active day + mobile select label
     const tabKcalEl = document.querySelector(`[data-tab-kcal="${menu.id}"]`);
     if (tabKcalEl) {
       tabKcalEl.textContent = `${fmt(totals.kcal)} kcal`;
+    }
+    const mobileOpt = document.querySelector(`#mobileMenuSelect option[value="${menu.id}"]`);
+    if (mobileOpt) {
+      mobileOpt.textContent = `${menu.title} — ${fmt(totals.kcal)} kcal`;
     }
 
     // Meal quick pills
@@ -4067,11 +4082,17 @@
 
   function updateCloudUiIndicator() {
     const dot = document.getElementById('cloudStatusDot');
+    const dotMobile = document.getElementById('cloudStatusDotMobile');
     const lbl = document.getElementById('cloudBtnLabel');
     const btn = document.getElementById('btnCloudSync');
     if (!dot || !lbl || !btn) return;
 
-    dot.className = 'cloud-dot';
+    const setDotClass = cls => {
+      dot.className = cls;
+      if (dotMobile) dotMobile.className = cls;
+    };
+
+    setDotClass('cloud-dot');
     if (!cloudConfig.token || !cloudConfig.gistId) {
       lbl.textContent = 'Nube';
       btn.title = 'Conectar sincronización automática con GitHub Gist privado';
@@ -4079,15 +4100,15 @@
     }
 
     if (cloudState === 'syncing') {
-      dot.classList.add('syncing');
+      setDotClass('cloud-dot syncing');
       lbl.textContent = 'Sincronizando...';
       btn.title = 'Sincronizando con tu GitHub Gist privado...';
     } else if (cloudState === 'error') {
-      dot.classList.add('error');
+      setDotClass('cloud-dot error');
       lbl.textContent = 'Nube (!)';
       btn.title = `Error de sincronización: ${cloudLastError || 'sin conexión'}`;
     } else {
-      dot.classList.add('synced');
+      setDotClass('cloud-dot synced');
       lbl.textContent = 'Nube';
       const when = cloudConfig.lastSyncAt
         ? new Date(cloudConfig.lastSyncAt).toLocaleString('es-MX')
@@ -4602,6 +4623,47 @@
   }
 
   document.getElementById('btnCloudSync').addEventListener('click', openCloudSyncModal);
+
+  // Mobile Menu Dropdown & Collapsible Options Drawer
+  const btnMobileToggle = document.getElementById('btnMobileMenuToggle');
+  const topbarActionsEl = document.getElementById('topbarActions');
+  const mobileMenuIcon = document.getElementById('mobileMenuIcon');
+
+  function closeMobileDrawer() {
+    if (!topbarActionsEl || !btnMobileToggle) return;
+    topbarActionsEl.classList.remove('mobile-open');
+    btnMobileToggle.classList.remove('open');
+    btnMobileToggle.setAttribute('aria-expanded', 'false');
+    if (mobileMenuIcon) mobileMenuIcon.textContent = '☰';
+  }
+
+  if (btnMobileToggle && topbarActionsEl) {
+    btnMobileToggle.addEventListener('click', () => {
+      const isOpen = topbarActionsEl.classList.toggle('mobile-open');
+      btnMobileToggle.classList.toggle('open', isOpen);
+      btnMobileToggle.setAttribute('aria-expanded', String(isOpen));
+      if (mobileMenuIcon) mobileMenuIcon.textContent = isOpen ? '✕' : '☰';
+    });
+
+    // Cerrar el menú desplegable automáticamente al elegir cualquier opción en móvil
+    topbarActionsEl.querySelectorAll('button.btn').forEach(b => {
+      b.addEventListener('click', closeMobileDrawer);
+    });
+  }
+
+  const mobileMenuSelect = document.getElementById('mobileMenuSelect');
+  if (mobileMenuSelect) {
+    mobileMenuSelect.addEventListener('change', () => {
+      state.activeMenuId = mobileMenuSelect.value;
+      saveState();
+      setActiveView('menus');
+    });
+  }
+
+  const btnMobileAddMenu = document.getElementById('btnMobileAddMenu');
+  if (btnMobileAddMenu) {
+    btnMobileAddMenu.addEventListener('click', openNewMenuModal);
+  }
 
   // --------------------------------------------------------------------------
   // Initial Render

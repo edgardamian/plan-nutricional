@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=10" />
+  <link rel="stylesheet" href="styles.css?v=11" />
   <script>
     (function () {
       try {
@@ -22,15 +22,23 @@
   <!-- Top App Bar -->
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
-        <div class="brand-logo" aria-hidden="true">🥗</div>
-        <div>
-          <h1>Mi Plan Nutricional</h1>
-          <p class="brand-sub">Menús interactivos con cálculo de calorías y macros en tiempo real</p>
+      <div class="brand-row">
+        <div class="brand">
+          <div class="brand-logo" aria-hidden="true">🥗</div>
+          <div>
+            <h1>Mi Plan Nutricional</h1>
+            <p class="brand-sub">Menús interactivos con cálculo de calorías y macros en tiempo real</p>
+          </div>
         </div>
+
+        <button type="button" class="btn btn-ghost mobile-menu-toggle" id="btnMobileMenuToggle" aria-expanded="false" aria-controls="topbarActions" title="Abrir opciones y herramientas">
+          <span class="cloud-dot" id="cloudStatusDotMobile"></span>
+          <span id="mobileMenuIcon">☰</span>
+          <span>Opciones</span>
+        </button>
       </div>
 
-      <div class="topbar-actions">
+      <div class="topbar-actions" id="topbarActions">
         <div class="theme-switcher" id="themeSwitcher" role="group" aria-label="Tema de color">
           <button type="button" class="theme-btn" data-theme-pref="light" title="Modo claro">☀️</button>
           <button type="button" class="theme-btn" data-theme-pref="dark" title="Modo oscuro">🌙</button>
@@ -63,9 +71,13 @@
       </div>
     </div>
 
-    <!-- Menu Day Tabs -->
+    <!-- Menu Day Tabs (Desktop) & Dropdown (Mobile) -->
     <nav class="day-tabs-wrap" aria-label="Menús disponibles">
       <div class="day-tabs" id="dayTabs"></div>
+      <div class="mobile-menu-picker" id="mobileMenuPicker">
+        <select id="mobileMenuSelect" class="mobile-menu-select" aria-label="Seleccionar menú"></select>
+        <button type="button" class="btn btn-soft btn-sm mobile-add-menu-btn" id="btnMobileAddMenu" title="Crear nuevo menú">+ Nuevo</button>
+      </div>
     </nav>
   </header>
 
@@ -346,7 +358,7 @@
   <!-- Global Datalist for Ingredient Autocomplete -->
   <datalist id="foodCatalogDatalist"></datalist>
 
-  <script src="data.js?v=10"></script>
-  <script src="app.js?v=10"></script>
+  <script src="data.js?v=11"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>
