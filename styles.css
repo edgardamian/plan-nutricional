@@ -2229,6 +2229,73 @@ button, input, select, textarea {
   }
 }
 
+/* Cloud Sync Indicator & Modal */
+.cloud-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--text-light);
+  display: none;
+  flex-shrink: 0;
+}
+
+.cloud-dot.synced {
+  display: inline-block;
+  background: var(--success);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.2);
+}
+
+.cloud-dot.syncing {
+  display: inline-block;
+  background: var(--c-color);
+  animation: pulseDot 1s ease-in-out infinite;
+}
+
+.cloud-dot.error {
+  display: inline-block;
+  background: var(--danger);
+}
+
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.cloud-status-card {
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cloud-steps {
+  margin: 0 0 14px;
+  padding-left: 18px;
+  font-size: 0.83rem;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cloud-steps li strong {
+  color: var(--text);
+}
+
+.cloud-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
 /* Toast */
 .toast-container {
   position: fixed;

@@ -99,9 +99,15 @@
     };
   }
 
-  function saveState() {
+  function saveState(opts = {}) {
     try {
+      if (!opts.skipTimestamp) {
+        state.updatedAt = Date.now();
+      }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      if (!opts.skipCloud && typeof scheduleCloudPush === 'function') {
+        scheduleCloudPush();
+      }
     } catch (e) {
       console.warn('Error guardando estado:', e);
     }
@@ -4023,11 +4029,454 @@
   });
 
   // --------------------------------------------------------------------------
+  // Sincronización en la Nube (GitHub Gist privado)
+  // --------------------------------------------------------------------------
+  const CLOUD_KEY = 'mi_plan_nutricional_cloud_v1';
+  const GIST_FILENAME = 'plan-nutricional-sync.json';
+  const GIST_DESCRIPTION = 'Mi Plan Nutricional - Respaldo sincronizado (privado)';
+
+  let cloudConfig = loadCloudConfig();
+  let cloudPushTimer = null;
+  let cloudState = cloudConfig.token && cloudConfig.gistId ? 'synced' : 'idle'; // idle | syncing | synced | error
+  let cloudLastError = '';
+
+  function loadCloudConfig() {
+    try {
+      const raw = localStorage.getItem(CLOUD_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            token: String(parsed.token || ''),
+            gistId: String(parsed.gistId || ''),
+            username: String(parsed.username || ''),
+            autoSync: parsed.autoSync !== false,
+            lastSyncAt: Number(parsed.lastSyncAt) || 0
+          };
+        }
+      }
+    } catch (e) {}
+    return { token: '', gistId: '', username: '', autoSync: true, lastSyncAt: 0 };
+  }
+
+  function saveCloudConfig() {
+    try {
+      localStorage.setItem(CLOUD_KEY, JSON.stringify(cloudConfig));
+    } catch (e) {}
+  }
+
+  function updateCloudUiIndicator() {
+    const dot = document.getElementById('cloudStatusDot');
+    const lbl = document.getElementById('cloudBtnLabel');
+    const btn = document.getElementById('btnCloudSync');
+    if (!dot || !lbl || !btn) return;
+
+    dot.className = 'cloud-dot';
+    if (!cloudConfig.token || !cloudConfig.gistId) {
+      lbl.textContent = 'Nube';
+      btn.title = 'Conectar sincronización automática con GitHub Gist privado';
+      return;
+    }
+
+    if (cloudState === 'syncing') {
+      dot.classList.add('syncing');
+      lbl.textContent = 'Sincronizando...';
+      btn.title = 'Sincronizando con tu GitHub Gist privado...';
+    } else if (cloudState === 'error') {
+      dot.classList.add('error');
+      lbl.textContent = 'Nube (!)';
+      btn.title = `Error de sincronización: ${cloudLastError || 'sin conexión'}`;
+    } else {
+      dot.classList.add('synced');
+      lbl.textContent = 'Nube';
+      const when = cloudConfig.lastSyncAt
+        ? new Date(cloudConfig.lastSyncAt).toLocaleString('es-MX')
+        : 'conectado';
+      btn.title = `Sincronizado con @${cloudConfig.username || 'GitHub'} (${when})`;
+    }
+  }
+
+  async function githubApi(path, { method = 'GET', token, body } = {}) {
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token}`
+    };
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    const res = await fetch(`https://api.github.com${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined
+    });
+    if (!res.ok) {
+      if (res.status === 401) throw new Error('Token inválido o expirado (401)');
+      if (res.status === 403) throw new Error('Permiso insuficiente: tu token debe incluir el permiso "gist" (403)');
+      if (res.status === 404) throw new Error('No se encontró el Gist en tu cuenta (404)');
+      throw new Error(`Error de GitHub (HTTP ${res.status})`);
+    }
+    return await res.json();
+  }
+
+  async function findExistingSyncGist(token) {
+    const gists = await githubApi('/gists?per_page=100', { token });
+    if (!Array.isArray(gists)) return null;
+    return gists.find(g => g.files && g.files[GIST_FILENAME]) || null;
+  }
+
+  async function fetchRemoteGistState(token, gistId) {
+    const gist = await githubApi(`/gists/${encodeURIComponent(gistId)}`, { token });
+    const file = gist.files && gist.files[GIST_FILENAME];
+    if (!file) throw new Error(`El Gist no contiene ${GIST_FILENAME}`);
+
+    let rawContent = file.content;
+    if (file.truncated && file.raw_url) {
+      const rawRes = await fetch(file.raw_url);
+      rawContent = await rawRes.text();
+    }
+    const parsed = JSON.parse(rawContent);
+    const remoteState = parsed && parsed.state ? parsed.state : parsed;
+    if (!remoteState || !Array.isArray(remoteState.menus) || remoteState.menus.length === 0) {
+      throw new Error('El respaldo en la nube no tiene menús válidos');
+    }
+    return {
+      updatedAt: Number(parsed.updatedAt || remoteState.updatedAt || Date.parse(gist.updated_at) || 0),
+      state: remoteState
+    };
+  }
+
+  async function pushStateToGist(token, gistId) {
+    const now = state.updatedAt || Date.now();
+    state.updatedAt = now;
+    const payload = {
+      app: 'mi-plan-nutricional',
+      version: 1,
+      updatedAt: now,
+      state
+    };
+    const content = JSON.stringify(payload, null, 2);
+
+    if (gistId) {
+      const updated = await githubApi(`/gists/${encodeURIComponent(gistId)}`, {
+        method: 'PATCH',
+        token,
+        body: {
+          description: GIST_DESCRIPTION,
+          files: {
+            [GIST_FILENAME]: { content }
+          }
+        }
+      });
+      return updated.id;
+    }
+
+    const created = await githubApi('/gists', {
+      method: 'POST',
+      token,
+      body: {
+        description: GIST_DESCRIPTION,
+        public: false,
+        files: {
+          [GIST_FILENAME]: { content }
+        }
+      }
+    });
+    return created.id;
+  }
+
+  function applyRemoteState(remoteState, remoteUpdatedAt) {
+    if (!Array.isArray(remoteState.customDishes)) remoteState.customDishes = [];
+    if (!remoteState.macroGoals) remoteState.macroGoals = { pPct: 25, cPct: 45, gPct: 30 };
+    if (!Array.isArray(remoteState.catalog) || remoteState.catalog.length === 0) {
+      remoteState.catalog = clone(window.FOOD_CATALOG);
+    }
+    if (!remoteState.menus.some(m => m.id === remoteState.activeMenuId)) {
+      remoteState.activeMenuId = remoteState.menus[0].id;
+    }
+    remoteState.updatedAt = remoteUpdatedAt || Date.now();
+    state = remoteState;
+    saveState({ skipCloud: true, skipTimestamp: true });
+    renderAll();
+  }
+
+  function scheduleCloudPush() {
+    if (!cloudConfig.token || !cloudConfig.gistId || !cloudConfig.autoSync) return;
+    if (cloudPushTimer) clearTimeout(cloudPushTimer);
+    cloudState = 'syncing';
+    updateCloudUiIndicator();
+    cloudPushTimer = setTimeout(async () => {
+      try {
+        await pushStateToGist(cloudConfig.token, cloudConfig.gistId);
+        cloudConfig.lastSyncAt = Date.now();
+        cloudState = 'synced';
+        cloudLastError = '';
+        saveCloudConfig();
+        updateCloudUiIndicator();
+      } catch (err) {
+        cloudState = 'error';
+        cloudLastError = err.message || 'Error al subir cambios';
+        updateCloudUiIndicator();
+      }
+    }, 2500);
+  }
+
+  async function syncCloudSmart({ silent = false } = {}) {
+    if (!cloudConfig.token || !cloudConfig.gistId) return;
+    cloudState = 'syncing';
+    updateCloudUiIndicator();
+    try {
+      const remote = await fetchRemoteGistState(cloudConfig.token, cloudConfig.gistId);
+      const localTs = Number(state.updatedAt) || 0;
+      const remoteTs = Number(remote.updatedAt) || 0;
+
+      if (remoteTs > localTs + 1000) {
+        applyRemoteState(remote.state, remoteTs);
+        cloudConfig.lastSyncAt = Date.now();
+        cloudState = 'synced';
+        cloudLastError = '';
+        saveCloudConfig();
+        updateCloudUiIndicator();
+        showToast('☁️ Menús y platillos actualizados desde la nube');
+      } else if (localTs > remoteTs + 1000) {
+        await pushStateToGist(cloudConfig.token, cloudConfig.gistId);
+        cloudConfig.lastSyncAt = Date.now();
+        cloudState = 'synced';
+        cloudLastError = '';
+        saveCloudConfig();
+        updateCloudUiIndicator();
+        if (!silent) showToast('☁️ Cambios locales subidos a la nube');
+      } else {
+        cloudConfig.lastSyncAt = Date.now();
+        cloudState = 'synced';
+        cloudLastError = '';
+        saveCloudConfig();
+        updateCloudUiIndicator();
+        if (!silent) showToast('☁️ Ya está todo sincronizado');
+      }
+    } catch (err) {
+      cloudState = 'error';
+      cloudLastError = err.message || 'Error de conexión';
+      updateCloudUiIndicator();
+      if (!silent) showToast(`Error de nube: ${cloudLastError}`);
+    }
+  }
+
+  function openCloudSyncModal() {
+    const isConnected = Boolean(cloudConfig.token && cloudConfig.gistId);
+    const createTokenUrl =
+      'https://github.com/settings/tokens/new?scopes=gist&description=Plan%20Nutricional%20Sync';
+    const gistUrl = cloudConfig.gistId
+      ? `https://gist.github.com/${encodeURIComponent(cloudConfig.username || 'me')}/${encodeURIComponent(cloudConfig.gistId)}`
+      : '';
+    const lastSyncText = cloudConfig.lastSyncAt
+      ? new Date(cloudConfig.lastSyncAt).toLocaleString('es-MX')
+      : 'Sin sincronizar aún';
+
+    openModal({
+      title: '☁️ Sincronización en la nube (GitHub Gist privado)',
+      wide: true,
+      bodyHtml: isConnected
+        ? `
+          <div class="cloud-status-card">
+            <div>
+              <strong style="display:block;font-size:0.95rem;">✅ Conectado con @${escHtml(cloudConfig.username || 'GitHub')}</strong>
+              <small style="color:var(--text-muted);">
+                Última sincronización: <strong>${escHtml(lastSyncText)}</strong> ·
+                <a class="ref-link" href="${escHtml(gistUrl)}" target="_blank" rel="noopener noreferrer">Ver Gist privado ↗</a>
+              </small>
+              ${cloudLastError ? `<div style="color:var(--danger);font-size:0.78rem;margin-top:4px;">⚠️ ${escHtml(cloudLastError)}</div>` : ''}
+            </div>
+            <label style="display:flex;align-items:center;gap:7px;font-size:0.83rem;font-weight:700;cursor:pointer;">
+              <input type="checkbox" id="clAutoSyncChk" ${cloudConfig.autoSync ? 'checked' : ''} />
+              Auto-sincronizar
+            </label>
+          </div>
+
+          <p style="margin-top:0;font-size:0.84rem;color:var(--text-muted);">
+            Todos tus cambios (menús, <strong>Mis Platillos</strong>, catálogo de alimentos y metas) se guardan en tu <strong>Gist privado</strong> (nadie más puede verlo). En otra PC o en tu celular solo abre este enlace, entra a <strong>☁️ Nube</strong> y pega el mismo token.
+          </p>
+
+          <div class="cloud-actions-row">
+            <button type="button" class="btn btn-primary" id="clSyncSmart">🔄 Sincronizar ahora</button>
+            <button type="button" class="btn btn-soft" id="clForcePush">⬆️ Subir esta PC a la nube</button>
+            <button type="button" class="btn btn-ghost" id="clForcePull">⬇️ Descargar desde la nube</button>
+          </div>
+
+          <div class="ref-box" style="margin-top:16px;justify-content:space-between;">
+            <span>ID del Gist: <code>${escHtml(cloudConfig.gistId)}</code></span>
+            <button type="button" class="btn btn-outline-danger btn-xs" id="clDisconnect">🔌 Desconectar este dispositivo</button>
+          </div>
+        `
+        : `
+          <p style="margin-top:0;font-size:0.85rem;color:var(--text-muted);">
+            Guarda automáticamente tus menús, platillos creados, catálogo y metas en un <strong>Gist privado</strong> de tu propia cuenta de GitHub para verlos iguales en cualquier PC o celular.
+          </p>
+
+          <ol class="cloud-steps">
+            <li>
+              Haz clic aquí para crear tu token (ya viene marcado solo el permiso <strong>gist</strong>):
+              <a class="ref-link" href="${createTokenUrl}" target="_blank" rel="noopener noreferrer">🔑 Crear token de GitHub ↗</a>
+            </li>
+            <li>En GitHub baja al final, haz clic en <strong>Generate token</strong> y copia el código (empieza con <code>ghp_...</code>).</li>
+            <li>Pégalo abajo y haz clic en <strong>Conectar y sincronizar</strong>. <em>(En otra PC o celular solo pega el mismo token y encontrará tu respaldo automáticamente.)</em></li>
+          </ol>
+
+          <div class="form-grid">
+            <div class="form-field full">
+              <label for="clTokenInput">Personal Access Token de GitHub (solo permiso <code>gist</code>)</label>
+              <input type="password" id="clTokenInput" placeholder="ghp_xxxxxxxxxxxxxxxxxxxx" autocomplete="off" />
+            </div>
+          </div>
+
+          <div id="clConnectMsg" style="margin-top:10px;font-size:0.82rem;color:var(--text-muted);"></div>
+        `,
+      footerHtml: isConnected
+        ? `<button class="btn btn-ghost" id="clClose">Cerrar</button>`
+        : `
+          <button class="btn btn-ghost" id="clClose">Cancelar</button>
+          <button class="btn btn-primary" id="clConnectBtn">🔗 Conectar y sincronizar</button>
+        `,
+      onOpen: (body, footer) => {
+        footer.querySelector('#clClose').addEventListener('click', closeModal);
+
+        if (isConnected) {
+          body.querySelector('#clAutoSyncChk').addEventListener('change', e => {
+            cloudConfig.autoSync = e.target.checked;
+            saveCloudConfig();
+            showToast(cloudConfig.autoSync ? 'Auto-sincronización activada' : 'Auto-sincronización pausada');
+          });
+
+          body.querySelector('#clSyncSmart').addEventListener('click', async () => {
+            await syncCloudSmart({ silent: false });
+            openCloudSyncModal();
+          });
+
+          body.querySelector('#clForcePush').addEventListener('click', async () => {
+            if (!confirm('¿Sobrescribir el respaldo de la nube con los datos actuales de este navegador?')) return;
+            cloudState = 'syncing';
+            updateCloudUiIndicator();
+            try {
+              state.updatedAt = Date.now();
+              saveState({ skipCloud: true, skipTimestamp: true });
+              await pushStateToGist(cloudConfig.token, cloudConfig.gistId);
+              cloudConfig.lastSyncAt = Date.now();
+              cloudState = 'synced';
+              cloudLastError = '';
+              saveCloudConfig();
+              updateCloudUiIndicator();
+              showToast('⬆️ Datos subidos a tu GitHub Gist privado');
+              openCloudSyncModal();
+            } catch (err) {
+              cloudState = 'error';
+              cloudLastError = err.message;
+              updateCloudUiIndicator();
+              showToast(`Error: ${err.message}`);
+            }
+          });
+
+          body.querySelector('#clForcePull').addEventListener('click', async () => {
+            if (!confirm('¿Reemplazar los datos de este navegador con los que están guardados en la nube?')) return;
+            cloudState = 'syncing';
+            updateCloudUiIndicator();
+            try {
+              const remote = await fetchRemoteGistState(cloudConfig.token, cloudConfig.gistId);
+              applyRemoteState(remote.state, remote.updatedAt);
+              cloudConfig.lastSyncAt = Date.now();
+              cloudState = 'synced';
+              cloudLastError = '';
+              saveCloudConfig();
+              updateCloudUiIndicator();
+              showToast('⬇️ Datos descargados desde la nube');
+              closeModal();
+            } catch (err) {
+              cloudState = 'error';
+              cloudLastError = err.message;
+              updateCloudUiIndicator();
+              showToast(`Error: ${err.message}`);
+            }
+          });
+
+          body.querySelector('#clDisconnect').addEventListener('click', () => {
+            if (!confirm('¿Desconectar la nube en este dispositivo? (Tu Gist privado en GitHub NO se borrará).')) return;
+            cloudConfig = { token: '', gistId: '', username: '', autoSync: true, lastSyncAt: 0 };
+            cloudState = 'idle';
+            cloudLastError = '';
+            saveCloudConfig();
+            updateCloudUiIndicator();
+            closeModal();
+            showToast('Dispositivo desconectado de la nube');
+          });
+        } else {
+          const tokenIn = body.querySelector('#clTokenInput');
+          const msgEl = body.querySelector('#clConnectMsg');
+          const connectBtn = footer.querySelector('#clConnectBtn');
+
+          connectBtn.addEventListener('click', async () => {
+            const token = tokenIn.value.trim();
+            if (!token) {
+              tokenIn.focus();
+              return;
+            }
+            connectBtn.disabled = true;
+            msgEl.innerHTML = '<span class="spinner"></span>Verificando token y buscando tu respaldo privado en GitHub...';
+
+            try {
+              const user = await githubApi('/user', { token });
+              const username = user.login || '';
+              const existing = await findExistingSyncGist(token);
+
+              let gistId = '';
+              let statusMsg = '';
+
+              if (existing) {
+                gistId = existing.id;
+                const remote = await fetchRemoteGistState(token, gistId);
+                const localTs = Number(state.updatedAt) || 0;
+
+                if (localTs === 0 || remote.updatedAt >= localTs) {
+                  applyRemoteState(remote.state, remote.updatedAt);
+                  statusMsg = `☁️ Conectado (@${username}) — tus menús de la nube se cargaron`;
+                } else {
+                  await pushStateToGist(token, gistId);
+                  statusMsg = `☁️ Conectado (@${username}) — cambios locales subidos a tu Gist privado`;
+                }
+              } else {
+                gistId = await pushStateToGist(token, '');
+                statusMsg = `☁️ Respaldo privado creado en @${username}`;
+              }
+
+              cloudConfig = {
+                token,
+                gistId,
+                username,
+                autoSync: true,
+                lastSyncAt: Date.now()
+              };
+              cloudState = 'synced';
+              cloudLastError = '';
+              saveCloudConfig();
+              updateCloudUiIndicator();
+              closeModal();
+              showToast(statusMsg);
+            } catch (err) {
+              connectBtn.disabled = false;
+              msgEl.innerHTML = `<span style="color:var(--danger);font-weight:700;">❌ ${escHtml(err.message || 'No se pudo conectar')}</span>`;
+            }
+          });
+        }
+      }
+    });
+  }
+
+  document.getElementById('btnCloudSync').addEventListener('click', openCloudSyncModal);
+
+  // --------------------------------------------------------------------------
   // Initial Render
   // --------------------------------------------------------------------------
   function renderAll() {
     refreshFoodDatalist();
     updateCustomDishesBadge();
+    updateCloudUiIndicator();
     renderDayTabs();
     if (activeView === 'dishes') {
       renderDishBuilder();
@@ -4039,4 +4488,9 @@
   }
 
   renderAll();
+
+  // Sincronización automática al abrir la app si ya está conectada
+  if (cloudConfig.token && cloudConfig.gistId && cloudConfig.autoSync) {
+    syncCloudSmart({ silent: true });
+  }
 })();
