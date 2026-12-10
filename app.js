@@ -48,7 +48,7 @@
           if (!Array.isArray(parsed.catalog) || parsed.catalog.length === 0) {
             parsed.catalog = clone(window.FOOD_CATALOG);
           } else {
-            // Sincronizar cupGrams de nuevos alimentos base en catálogos guardados
+            // Sincronizar cupGrams y nuevos alimentos base (como Aderezo de chipotle casero)
             parsed.catalog.forEach(item => {
               if (!item.cupGrams) {
                 const def = (window.FOOD_CATALOG || []).find(
@@ -57,6 +57,11 @@
                 if (def && def.cupGrams) item.cupGrams = def.cupGrams;
               }
             });
+            const hasChipotleIng = parsed.catalog.some(f => f.id === 'aderezo_chipotle_casero');
+            if (!hasChipotleIng) {
+              const defChipotle = (window.FOOD_CATALOG || []).find(f => f.id === 'aderezo_chipotle_casero');
+              if (defChipotle) parsed.catalog.push(clone(defChipotle));
+            }
           }
           if (!Array.isArray(parsed.customDishes)) {
             parsed.customDishes = [];
@@ -81,6 +86,19 @@
               m.title = rule.next;
               m.shortTitle = rule.next;
             }
+            // Ajustar automáticamente aderezos de lote a 30 ml consumidos la primera vez
+            (m.meals || []).forEach(ml => {
+              (ml.dishes || []).forEach(d => {
+                if (
+                  !d.portionMode &&
+                  String(d.name || '').toLowerCase().includes('aderezo')
+                ) {
+                  d.portionMode = 'amount';
+                  d.consumedAmount = 30;
+                  d.consumedUnit = 'ml';
+                }
+              });
+            });
           });
           return parsed;
         }
@@ -317,9 +335,51 @@
     };
   }
 
+  function calcDishTotalWeight(dish) {
+    return (dish.ingredients || []).reduce((sum, ing) => {
+      const amt = Math.max(0, Number(ing.amount) || 0);
+      if (isCupUnit(ing.unit)) {
+        return sum + amt * CUP_UNIT_FACTORS[ing.unit] * getCupGrams(ing);
+      }
+      if (ing.unit === 'pza') {
+        return sum + amt * 50;
+      }
+      return sum + amt;
+    }, 0);
+  }
+
+  function getDishEffectiveYield(dish) {
+    const custom = Number(dish.batchYield);
+    if (Number.isFinite(custom) && custom > 0) return custom;
+    return calcDishTotalWeight(dish);
+  }
+
+  function getDishMultiplier(dish) {
+    if (dish && dish.portionMode === 'amount') {
+      const totalYield = getDishEffectiveYield(dish);
+      const consumed = Math.max(0, Number(dish.consumedAmount) || 0);
+      return totalYield > 0 ? consumed / totalYield : 0;
+    }
+    return Number(dish && dish.servings) || 1;
+  }
+
+  function inferBatchUnit(dish) {
+    const name = String(dish.name || '').toLowerCase();
+    if (/aderezo|salsa|licuado|agua|leche|jugo|vinagreta|crema/.test(name)) return 'ml';
+    let mlSum = 0;
+    let gSum = 0;
+    (dish.ingredients || []).forEach(ing => {
+      const base = getIngredientBaseUnit(ing);
+      const w = isCupUnit(ing.unit) ? (Number(ing.amount) || 1) * CUP_UNIT_FACTORS[ing.unit] * getCupGrams(ing) : Number(ing.amount) || 0;
+      if (base === 'ml') mlSum += w;
+      else gSum += w;
+    });
+    return mlSum >= gSum ? 'ml' : 'g';
+  }
+
   function calcDish(dish) {
-    const mult = Number(dish.servings) || 1;
-    return dish.ingredients.reduce(
+    const mult = getDishMultiplier(dish);
+    return (dish.ingredients || []).reduce(
       (acc, ing) => {
         const v = calcIngredient(ing, mult);
         acc.kcal += v.kcal;
@@ -576,7 +636,11 @@
           `;
         }
 
-        const mult = Number(dish.servings) || 1;
+        const mult = getDishMultiplier(dish);
+        const totalYieldEl = document.querySelector(`[data-dish-total-weight="${dish.id}"]`);
+        if (totalYieldEl) {
+          totalYieldEl.textContent = `de ${Math.round(getDishEffectiveYield(dish))}`;
+        }
         dish.ingredients.forEach(ing => {
           const it = calcIngredient(ing, mult);
           const ingKcalEl = document.querySelector(`[data-ing-kcal="${ing.id}"]`);
@@ -672,7 +736,11 @@
 
   function renderDishCardHtml(mealId, dish) {
     const dt = calcDish(dish);
-    const mult = Number(dish.servings) || 1;
+    const mult = getDishMultiplier(dish);
+    const isAmountMode = dish.portionMode === 'amount';
+    const totalYield = Math.round(getDishEffectiveYield(dish));
+    const consumedVal = dish.consumedAmount ?? 30;
+    const consumedUnit = dish.consumedUnit || inferBatchUnit(dish);
     const servingsOptions = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 
     const rowsHtml = dish.ingredients
@@ -798,14 +866,40 @@
           </div>
 
           <div class="dish-controls">
-            <div class="servings-control" title="Multiplicador de porciones del platillo">
+            <div class="servings-control" title="Multiplicador de porciones o cantidad exacta consumida (ml/g)">
               <span>Porción</span>
               <select data-action="dish-servings" data-meal-id="${mealId}" data-dish-id="${dish.id}">
                 ${servingsOptions
-                  .map(v => `<option value="${v}" ${Number(dish.servings) === v ? 'selected' : ''}>${v}×</option>`)
+                  .map(v => `<option value="${v}" ${!isAmountMode && Number(dish.servings) === v ? 'selected' : ''}>${v}×</option>`)
                   .join('')}
+                <option value="amount" ${isAmountMode ? 'selected' : ''}>Por ml/g</option>
               </select>
             </div>
+
+            ${
+              isAmountMode
+                ? `
+                  <div class="portion-amount-wrap" title="Cantidad que consumes de la receta completa (lote)">
+                    <input
+                      type="number"
+                      class="portion-amount-input"
+                      min="0"
+                      step="any"
+                      value="${consumedVal}"
+                      data-action="dish-consumed"
+                      data-meal-id="${mealId}"
+                      data-dish-id="${dish.id}"
+                      aria-label="Cantidad consumida"
+                    />
+                    <select class="portion-unit-select" data-action="dish-consumed-unit" data-meal-id="${mealId}" data-dish-id="${dish.id}">
+                      <option value="ml" ${consumedUnit === 'ml' ? 'selected' : ''}>ml</option>
+                      <option value="g" ${consumedUnit === 'g' ? 'selected' : ''}>g</option>
+                    </select>
+                    <span class="portion-total-hint" data-dish-total-weight="${dish.id}">de ${totalYield}</span>
+                  </div>
+                `
+                : ''
+            }
 
             <div class="dish-macro-mini" data-dish-macros="${dish.id}">
               <span class="mp">P ${fmt(dt.p, 1)}g</span>
@@ -976,9 +1070,48 @@
     container.querySelectorAll('[data-action="dish-servings"]').forEach(sel => {
       sel.addEventListener('change', () => {
         const dish = findDish(sel.dataset.mealId, sel.dataset.dishId);
-        if (dish) {
+        if (!dish) return;
+        if (sel.value === 'amount') {
+          dish.portionMode = 'amount';
+          if (!(Number(dish.consumedAmount) > 0)) {
+            dish.consumedAmount = 30;
+          }
+          dish.consumedUnit = dish.consumedUnit || inferBatchUnit(dish);
+          saveState();
+          renderMeals();
+          updateDashboard();
+        } else {
+          const wasAmount = dish.portionMode === 'amount';
+          dish.portionMode = 'servings';
           dish.servings = Number(sel.value) || 1;
+          saveState();
+          if (wasAmount) {
+            renderMeals();
+            updateDashboard();
+          } else {
+            updateLiveTotalsInPlace();
+          }
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-action="dish-consumed"]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const dish = findDish(inp.dataset.mealId, inp.dataset.dishId);
+        if (dish) {
+          dish.portionMode = 'amount';
+          dish.consumedAmount = Math.max(0, Number(inp.value) || 0);
           updateLiveTotalsInPlace();
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-action="dish-consumed-unit"]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const dish = findDish(sel.dataset.mealId, sel.dataset.dishId);
+        if (dish) {
+          dish.consumedUnit = sel.value;
+          saveState();
         }
       });
     });
@@ -1457,8 +1590,9 @@
         </div>
       `,
       footerHtml: `
-        <button class="btn btn-soft" id="edSaveLibrary" style="margin-right:auto;" title="Guardar copia en Mis Platillos para reutilizarlo en otros menús">⭐ Guardar en Mis Platillos</button>
-        <button class="btn btn-soft" id="edDuplicate">📋 Duplicar</button>
+        <button class="btn btn-soft" id="edSaveAsIng" style="margin-right:auto;" title="Calcular calorías por 100 ml/g del lote completo y guardarlo en el catálogo de alimentos">🫙 Como ingrediente</button>
+        <button class="btn btn-soft" id="edSaveLibrary" title="Guardar copia en Mis Platillos para reutilizarlo en otros menús">⭐ En Mis Platillos</button>
+        <button class="btn btn-soft" id="edDuplicate">📑 Duplicar</button>
         <button class="btn btn-ghost" id="edCancel">Cancelar</button>
         <button class="btn btn-primary" id="edSave">Guardar</button>
       `,
@@ -1475,6 +1609,12 @@
         });
 
         footer.querySelector('#edCancel').addEventListener('click', closeModal);
+        footer.querySelector('#edSaveAsIng').addEventListener('click', () => {
+          openSaveDishAsIngredientModal({
+            ...dish,
+            name: body.querySelector('#edName').value.trim() || dish.name
+          });
+        });
         footer.querySelector('#edSaveLibrary').addEventListener('click', () => {
           const savedName = body.querySelector('#edName').value.trim() || dish.name;
           const savedNote = body.querySelector('#edNote').value.trim();
@@ -2129,7 +2269,7 @@
             menu.meals.forEach(meal =>
               meal.dishes.forEach(dish => {
                 if (!dish.enabled) return;
-                const mult = Number(dish.servings) || 1;
+                const mult = getDishMultiplier(dish);
                 dish.ingredients.forEach(ing => {
                   if (ing.name.trim().toLowerCase() === 'agua') return;
                   let normUnit = ing.unit;
@@ -3566,6 +3706,7 @@
             <div class="recipe-card-footer">
               <button type="button" class="btn btn-primary btn-sm" data-lib-act="add-to-menu" data-lib-idx="${idx}">➕ Agregar a un menú</button>
               <div class="recipe-card-actions">
+                <button type="button" class="icon-btn-sm" data-lib-act="as-ing" data-lib-idx="${idx}" title="Convertir receta/lote a ingrediente del catálogo (por 100 ml/g)">🫙</button>
                 <button type="button" class="icon-btn-sm" data-lib-act="copy" data-lib-idx="${idx}" title="Copiar texto del platillo">📋</button>
                 <button type="button" class="icon-btn-sm" data-lib-act="edit" data-lib-idx="${idx}" title="${item.isCustom ? 'Editar platillo' : 'Cargar como base para editar y guardar copia'}">✏️</button>
                 <button type="button" class="icon-btn-sm" data-lib-act="dup" data-lib-idx="${idx}" title="Duplicar en Mis Platillos">📑</button>
@@ -3589,6 +3730,8 @@
 
         if (act === 'add-to-menu') {
           openAddDishToMenuModal(item.dish, item.mealName);
+        } else if (act === 'as-ing') {
+          openSaveDishAsIngredientModal(item.dish);
         } else if (act === 'copy') {
           copyTextToClipboard(formatDishAsText(item.dish), `Platillo copiado: ${item.dish.name}`);
         } else if (act === 'edit') {
@@ -3829,6 +3972,116 @@
     copyTextToClipboard(formatDishAsText(tempDish), `Platillo copiado: ${tempDish.name}`);
   });
 
+  function openSaveDishAsIngredientModal(dishObj) {
+    const ings = dishObj.ingredients || [];
+    if (!ings.length) {
+      showToast('Agrega al menos un ingrediente primero');
+      return;
+    }
+    const fullBatch = calcDish({ servings: 1, portionMode: 'servings', ingredients: ings });
+    const estYield = Math.max(1, Math.round(calcDishTotalWeight(dishObj)));
+    const defaultUnit = inferBatchUnit(dishObj);
+    const defaultName = `${dishObj.name.trim()} (casero)`;
+
+    openModal({
+      title: '🫙 Guardar receta/lote como ingrediente (por 100 ml/g)',
+      bodyHtml: `
+        <p style="margin-top:0;font-size:0.84rem;color:var(--text-muted);">
+          Ideal para <strong>aderezos, salsas o lotes grandes</strong>: calculamos sus calorías por cada <strong>100 ml/g</strong> para que luego solo agregues los <strong>30 ml</strong> (o la porción que consumas) en cualquier ensalada o platillo.
+        </p>
+
+        <div class="form-grid">
+          <div class="form-field full">
+            <label for="biName">Nombre en tu catálogo de alimentos</label>
+            <input type="text" id="biName" value="${escHtml(defaultName)}" />
+          </div>
+          <div class="form-field">
+            <label for="biYield">Rendimiento total del lote</label>
+            <input type="number" id="biYield" min="1" step="any" value="${estYield}" />
+          </div>
+          <div class="form-field">
+            <label for="biUnit">Unidad de medida</label>
+            <select id="biUnit">
+              <option value="ml" ${defaultUnit === 'ml' ? 'selected' : ''}>ml (líquidos / aderezos)</option>
+              <option value="g" ${defaultUnit === 'g' ? 'selected' : ''}>g (sólidos / guisados)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="calc-result-box" style="margin-top:14px;" id="biPreviewBox"></div>
+      `,
+      footerHtml: `
+        <button class="btn btn-ghost" id="biCancel">Cancelar</button>
+        <button class="btn btn-primary" id="biSave">💾 Guardar en catálogo</button>
+      `,
+      onOpen: (body, footer) => {
+        const nameIn = body.querySelector('#biName');
+        const yieldIn = body.querySelector('#biYield');
+        const unitSel = body.querySelector('#biUnit');
+        const previewBox = body.querySelector('#biPreviewBox');
+
+        function calcPer100() {
+          const y = Math.max(1, Number(yieldIn.value) || estYield);
+          const factor = 100 / y;
+          return {
+            y,
+            unit: unitSel.value,
+            kcal: Math.round(fullBatch.kcal * factor * 10) / 10,
+            p: Math.round(fullBatch.p * factor * 10) / 10,
+            c: Math.round(fullBatch.c * factor * 10) / 10,
+            g: Math.round(fullBatch.g * factor * 10) / 10
+          };
+        }
+
+        function drawPreview() {
+          const v = calcPer100();
+          const ex30 = Math.round((v.kcal * 30) / 100);
+          previewBox.innerHTML = `
+            <div>
+              <div><strong>Lote completo (${v.y} ${v.unit}):</strong> ${fmt(fullBatch.kcal)} kcal</div>
+              <div style="margin-top:3px;"><strong>Por cada 100 ${v.unit}:</strong> <span style="color:var(--primary-text);font-weight:800;">${fmt(v.kcal)} kcal</span> · P ${v.p}g · C ${v.c}g · G ${v.g}g</div>
+              <div style="margin-top:3px;font-size:0.78rem;color:var(--text-muted);">Ejemplo si consumes <strong>30 ${v.unit}</strong>: <strong>${ex30} kcal</strong></div>
+            </div>
+          `;
+        }
+
+        yieldIn.addEventListener('input', drawPreview);
+        unitSel.addEventListener('change', drawPreview);
+        drawPreview();
+
+        footer.querySelector('#biCancel').addEventListener('click', closeModal);
+        footer.querySelector('#biSave').addEventListener('click', () => {
+          const name = nameIn.value.trim();
+          if (!name) {
+            nameIn.focus();
+            return;
+          }
+          const v = calcPer100();
+          const item = upsertCatalogItem({
+            name,
+            unit: v.unit,
+            kcal: v.kcal,
+            p: v.p,
+            c: v.c,
+            g: v.g,
+            category: 'Recetas / Aderezos'
+          });
+          item.cupGrams = v.unit === 'ml' ? 240 : 150;
+          saveState();
+          closeModal();
+          showToast(`🫙 Guardado en catálogo: ${name} (${fmt(v.kcal)} kcal/100${v.unit})`);
+        });
+      }
+    });
+  }
+
+  document.getElementById('btnBuilderSaveAsIng').addEventListener('click', () => {
+    openSaveDishAsIngredientModal({
+      name: document.getElementById('bDishName').value.trim() || 'Aderezo / Receta',
+      ingredients: builderDraft.ingredients
+    });
+  });
+
   // --------------------------------------------------------------------------
   // Copiar Texto de Platillos, Tiempos de Comida y Menús (para otras apps / IA)
   // --------------------------------------------------------------------------
@@ -3859,8 +4112,13 @@
 
   function formatDishAsText(dish, indent = '') {
     const dt = calcDish(dish);
-    const mult = Number(dish.servings) || 1;
-    const servTxt = mult !== 1 ? ` (${mult}×)` : '';
+    const mult = getDishMultiplier(dish);
+    const servTxt =
+      dish.portionMode === 'amount'
+        ? ` (consumidos ${dish.consumedAmount ?? 30} ${dish.consumedUnit || 'ml'} de ${Math.round(getDishEffectiveYield(dish))} ${dish.consumedUnit || 'ml'})`
+        : mult !== 1
+        ? ` (${mult}×)`
+        : '';
     const lines = [
       `${indent}${dish.name}${servTxt} — ${fmt(dt.kcal)} kcal (P: ${fmt(dt.p, 1)} g | C: ${fmt(dt.c, 1)} g | G: ${fmt(dt.g, 1)} g)`
     ];

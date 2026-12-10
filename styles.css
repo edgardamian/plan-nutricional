@@ -957,6 +957,53 @@ button, input, select, textarea {
   outline: none;
 }
 
+.portion-amount-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--primary-soft);
+  border: 1px solid var(--border-hover);
+  border-radius: 8px;
+  padding: 2px 7px;
+  font-size: 0.76rem;
+  color: var(--primary-text);
+  font-weight: 700;
+}
+
+.portion-amount-input {
+  width: 48px;
+  padding: 2px 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: var(--text);
+  font-weight: 800;
+  font-size: 0.78rem;
+  text-align: center;
+  outline: none;
+}
+
+.portion-amount-input:focus {
+  border-color: var(--primary-text);
+}
+
+.portion-unit-select {
+  border: none;
+  background: transparent;
+  color: var(--primary-text);
+  font-weight: 800;
+  font-size: 0.76rem;
+  cursor: pointer;
+  outline: none;
+}
+
+.portion-total-hint {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 .dish-kcal-badge {
   display: inline-flex;
   align-items: baseline;

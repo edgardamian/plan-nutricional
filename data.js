@@ -126,7 +126,8 @@ window.FOOD_CATALOG = [
   { id: 'canela', name: 'Canela', unit: 'g', kcal: 247, p: 4.0, c: 80.6, g: 1.2, category: 'Bebidas y Condimentos' },
   { id: 'mostaza', name: 'Mostaza', unit: 'g', kcal: 66, p: 4.4, c: 5.3, g: 4.0, category: 'Bebidas y Condimentos' },
   { id: 'pimienta_negra', name: 'Pimienta negra (especia)', unit: 'g', kcal: 251, p: 10.4, c: 64.0, g: 3.3, category: 'Bebidas y Condimentos' },
-  { id: 'salsa_soya', name: 'Salsa de soya hecha de soya y trigo (shoyu), baja en sodio', unit: 'g', kcal: 53, p: 8.1, c: 4.9, g: 0.6, category: 'Bebidas y Condimentos' }
+  { id: 'salsa_soya', name: 'Salsa de soya hecha de soya y trigo (shoyu), baja en sodio', unit: 'g', kcal: 53, p: 8.1, c: 4.9, g: 0.6, category: 'Bebidas y Condimentos' },
+  { id: 'aderezo_chipotle_casero', name: 'Aderezo de chipotle (casero)', unit: 'ml', cupGrams: 240, kcal: 102, p: 2.8, c: 5.8, g: 7.8, category: 'Recetas / Aderezos' }
 ];
 
 // Helper interno para construir ingredientes desde el catálogo
@@ -161,13 +162,17 @@ function ing(catalogId, amount, measure = '') {
   };
 }
 
-function dish(name, icon, ingredients, note = '') {
+function dish(name, icon, ingredients, note = '', opts = {}) {
   return {
     id: 'dish_' + Math.random().toString(36).slice(2, 9),
     name,
     icon,
     enabled: true,
     servings: 1,
+    portionMode: opts.portionMode || 'servings',
+    consumedAmount: opts.consumedAmount ?? null,
+    consumedUnit: opts.consumedUnit || 'ml',
+    batchYield: opts.batchYield ?? null,
     note,
     ingredients
   };
@@ -334,11 +339,17 @@ window.createDefaultMenus = function () {
               ing('lechuga', 45, '1 taza'),
               ing('tomate_cherry', 40, '2 piezas')
             ]),
-            dish('ADEREZO DE CHIPOTLE', '🥣', [
-              ing('yogurt_natural', 68, '⅓ taza'),
-              ing('chile_chipotle', 23),
-              ing('aceite_oliva', 5, '1 cucharadita')
-            ]),
+            dish(
+              'ADEREZO DE CHIPOTLE',
+              '🥣',
+              [
+                ing('yogurt_natural', 68, '⅓ taza'),
+                ing('chile_chipotle', 23),
+                ing('aceite_oliva', 5, '1 cucharadita')
+              ],
+              'Receta base de lote (~96 ml). Ajustado a 30 ml consumidos por comida.',
+              { portionMode: 'amount', consumedAmount: 30, consumedUnit: 'ml' }
+            ),
             dish('Bolillo', '🥖', [
               ing('bolillo', 80, '1 ⅓ piezas')
             ]),
@@ -649,11 +660,17 @@ window.createDefaultMenus = function () {
               ing('zanahoria', 20, '¼ taza'),
               ing('pepino_pelado', 20, '0.1 taza')
             ]),
-            dish('ADEREZO DE CHIPOTLE', '🥣', [
-              ing('yogurt_natural', 68, '⅓ taza'),
-              ing('chile_chipotle', 23),
-              ing('aceite_oliva', 5, '1 cucharadita')
-            ]),
+            dish(
+              'ADEREZO DE CHIPOTLE',
+              '🥣',
+              [
+                ing('yogurt_natural', 68, '⅓ taza'),
+                ing('chile_chipotle', 23),
+                ing('aceite_oliva', 5, '1 cucharadita')
+              ],
+              'Receta base de lote (~96 ml). Ajustado a 30 ml consumidos por comida.',
+              { portionMode: 'amount', consumedAmount: 30, consumedUnit: 'ml' }
+            ),
             dish('Bolillo', '🥖', [
               ing('bolillo', 30.8, '½ pieza')
             ]),
