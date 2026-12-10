@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Plan Nutricional &amp; Calculadora de Calorías</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=8" />
+  <script>
+    (function () {
+      try {
+        var pref = localStorage.getItem('mi_plan_nutricional_theme') || 'auto';
+        var isDark = pref === 'dark' || (pref === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        if (isDark) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <!-- Top App Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">🥗</div>
+        <div>
+          <h1>Mi Plan Nutricional</h1>
+          <p class="brand-sub">Menús interactivos con cálculo de calorías y macros en tiempo real</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="theme-switcher" id="themeSwitcher" role="group" aria-label="Tema de color">
+          <button type="button" class="theme-btn" data-theme-pref="light" title="Modo claro">☀️</button>
+          <button type="button" class="theme-btn" data-theme-pref="dark" title="Modo oscuro">🌙</button>
+          <button type="button" class="theme-btn" data-theme-pref="auto" title="Automático (según tu sistema)">🖥️ Auto</button>
+        </div>
+        <button class="btn btn-soft" id="btnDishesStudio" title="Crear, editar y administrar tus platillos reutilizables">
+          <span>🍽️</span><span class="btn-label">Mis Platillos</span><span class="nav-count-badge hidden" id="customDishesCountBadge">0</span>
+        </button>
+        <button class="btn btn-ghost" id="btnGoals" title="Configurar metas de calorías y macronutrientes">
+          <span>🎯</span><span class="btn-label">Metas</span>
+        </button>
+        <button class="btn btn-ghost" id="btnCompare" title="Comparar calorías entre días">
+          <span>📊</span><span class="btn-label">Comparativa</span>
+        </button>
+        <button class="btn btn-ghost" id="btnCatalog" title="Ver o editar catálogo de alimentos">
+          <span>📚</span><span class="btn-label">Alimentos</span>
+        </button>
+        <button class="btn btn-ghost" id="btnShopping" title="Generar lista del súper">
+          <span>🛒</span><span class="btn-label">Súper</span>
+        </button>
+        <button class="btn btn-ghost" id="btnExportImport" title="Exportar o importar respaldo JSON">
+          <span>💾</span><span class="btn-label">Respaldo</span>
+        </button>
+        <button class="btn btn-outline-danger" id="btnResetDay" title="Restaurar los menús originales de los PDFs">
+          <span>↺</span><span class="btn-label">Restaurar</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Menu Day Tabs -->
+    <nav class="day-tabs-wrap" aria-label="Menús disponibles">
+      <div class="day-tabs" id="dayTabs"></div>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- VISTA 1: MENÚS -->
+    <div id="menusView">
+    <!-- Sticky Daily Nutrition Dashboard -->
+    <section class="dashboard-card" id="dashboard" aria-label="Resumen nutricional del día">
+      <div class="dash-main">
+        <!-- Calorie Ring -->
+        <div class="kcal-ring-wrap">
+          <svg class="kcal-ring" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ring-bg" cx="60" cy="60" r="50" />
+            <circle class="ring-fg" id="kcalRingFg" cx="60" cy="60" r="50" stroke-dasharray="314.16" stroke-dashoffset="314.16" />
+          </svg>
+          <div class="kcal-ring-center">
+            <span class="kcal-big" id="totalKcal">0</span>
+            <span class="kcal-unit">kcal</span>
+          </div>
+        </div>
+
+        <!-- Day title, Goal, and Macro Bars -->
+        <div class="dash-info">
+          <div class="dash-title-row">
+            <div>
+              <div class="day-title-edit-wrap">
+                <h2 id="currentMenuTitle" class="current-day-title">Menú 1</h2>
+                <button class="icon-btn-sm" id="btnRenameMenu" title="Renombrar menú">✏️</button>
+                <button class="icon-btn-sm" id="btnDuplicateMenu" title="Duplicar este menú">📑</button>
+                <button class="icon-btn-sm danger" id="btnDeleteMenu" title="Eliminar este menú">🗑️</button>
+                <button class="btn btn-soft btn-xs" id="btnCopyMenuQuick" title="Copiar todo este menú en texto para pegar en otras apps o consultar">📋 Copiar menú</button>
+                <button class="btn btn-ghost btn-xs" id="btnCopyPromptModal" title="Elegir menús o agregar una pregunta antes de copiar">💬 Copiar p/ preguntar</button>
+              </div>
+              <p class="source-badge" id="currentMenuSource">Fuente: PDF</p>
+            </div>
+
+            <div class="goal-box">
+              <div class="goal-label-row">
+                <label for="kcalGoalInput" id="goalBoxLabel">Meta diaria</label>
+                <button type="button" class="goal-config-link" id="btnGoalBoxConfig" title="Configurar metas de calorías, macros o calcular tu gasto diario">🎯 Configurar</button>
+              </div>
+              <div class="goal-input-group">
+                <input type="number" id="kcalGoalInput" min="800" max="6000" step="50" value="2300" />
+                <span>kcal</span>
+              </div>
+              <div class="goal-diff" id="kcalGoalDiff"></div>
+            </div>
+          </div>
+
+          <!-- Macro cards -->
+          <div class="macros-grid">
+            <div class="macro-pill macro-p">
+              <div class="macro-head">
+                <span class="macro-dot"></span>
+                <span>Proteínas</span>
+                <strong id="macroPGrams">0 g</strong>
+              </div>
+              <div class="macro-sub"><span id="macroPPct">0%</span> · <span id="macroPKcal">0 kcal</span> · <span id="macroPTarget">Meta 144 g</span></div>
+              <div class="macro-mini-track"><div class="macro-mini-fill bar-p" id="macroPBar" style="width:0%"></div></div>
+            </div>
+
+            <div class="macro-pill macro-c">
+              <div class="macro-head">
+                <span class="macro-dot"></span>
+                <span>Carbohidratos</span>
+                <strong id="macroCGrams">0 g</strong>
+              </div>
+              <div class="macro-sub"><span id="macroCPct">0%</span> · <span id="macroCKcal">0 kcal</span> · <span id="macroCTarget">Meta 259 g</span></div>
+              <div class="macro-mini-track"><div class="macro-mini-fill bar-c" id="macroCBar" style="width:0%"></div></div>
+            </div>
+
+            <div class="macro-pill macro-g">
+              <div class="macro-head">
+                <span class="macro-dot"></span>
+                <span>Grasas</span>
+                <strong id="macroGGrams">0 g</strong>
+              </div>
+              <div class="macro-sub"><span id="macroGPct">0%</span> · <span id="macroGKcal">0 kcal</span> · <span id="macroGTarget">Meta 77 g</span></div>
+              <div class="macro-mini-track"><div class="macro-mini-fill bar-g" id="macroGBar" style="width:0%"></div></div>
+            </div>
+          </div>
+
+          <!-- Stacked Macro Progress Bar -->
+          <div class="macro-stacked-bar" aria-label="Distribución porcentual de macronutrientes">
+            <div class="bar-seg bar-p" id="barP" style="width: 33%"></div>
+            <div class="bar-seg bar-c" id="barC" style="width: 34%"></div>
+            <div class="bar-seg bar-g" id="barG" style="width: 33%"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Meal Quick Navigation & Subtotals -->
+      <div class="meal-pills-bar" id="mealPillsBar"></div>
+    </section>
+
+    <!-- Helper Toolbar -->
+    <div class="list-toolbar">
+      <div class="search-box">
+        <span class="search-ico">🔍</span>
+        <input type="text" id="dishFilterInput" placeholder="Buscar platillo o ingrediente..." />
+        <button class="clear-search hidden" id="btnClearFilter" title="Limpiar búsqueda">×</button>
+      </div>
+      <div class="toolbar-right">
+        <span class="hint-chip">💡 Edita cantidades, nombres o kcal/100g y todo se recalcula al instante</span>
+        <button class="btn btn-primary btn-sm" id="btnAddMeal">+ Tiempo de comida</button>
+      </div>
+    </div>
+
+    <!-- Meals & Dishes List -->
+    <div id="mealsContainer" class="meals-container"></div>
+    </div><!-- /#menusView -->
+
+    <!-- VISTA 2: CREADOR Y RECETARIO DE PLATILLOS -->
+    <section id="dishesView" class="dishes-view hidden" aria-label="Creador y biblioteca de platillos">
+      <div class="studio-header">
+        <div>
+          <h2>🍽️ Mis Platillos y Recetario</h2>
+          <p class="studio-sub">Crea tus propios platillos con cálculo automático de calorías y macros, y agrégalos a cualquier menú en un clic.</p>
+        </div>
+        <button type="button" class="btn btn-ghost" id="btnBackToMenus">← Volver a los Menús</button>
+      </div>
+
+      <!-- Creador / Editor de Platillo -->
+      <div class="studio-builder-card" id="dishBuilderCard">
+        <div class="builder-top">
+          <div class="builder-top-left">
+            <span class="builder-mode-badge" id="builderModeBadge">Nuevo platillo</span>
+            <h3 id="builderHeading">Crear un platillo nuevo</h3>
+          </div>
+          <div class="builder-live-summary">
+            <div class="builder-kcal-pill" id="builderTotalKcal">0 kcal</div>
+            <div class="dish-macro-mini" id="builderTotalMacros">
+              <span class="mp">P 0.0g</span>
+              <span class="mc">C 0.0g</span>
+              <span class="mg">G 0.0g</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="builder-meta-grid">
+          <div class="form-field">
+            <label for="bDishName">Nombre del platillo *</label>
+            <input type="text" id="bDishName" placeholder="Ej. Tacos de pollo asado, Licuado proteico..." />
+          </div>
+          <div class="form-field">
+            <label for="bDishCategory">Categoría / Horario sugerido</label>
+            <select id="bDishCategory">
+              <option value="Al Despertar">Al Despertar</option>
+              <option value="Desayuno">Desayuno</option>
+              <option value="Comida" selected>Comida</option>
+              <option value="Merienda">Merienda</option>
+              <option value="Cena">Cena</option>
+              <option value="Bebida">Bebida</option>
+              <option value="Snack">Snack / Postre</option>
+            </select>
+          </div>
+          <div class="form-field full">
+            <label>Ícono del platillo</label>
+            <div class="builder-emoji-row" id="builderEmojiRow"></div>
+          </div>
+          <div class="form-field full">
+            <label for="bDishNote">Nota o preparación (opcional)</label>
+            <input type="text" id="bDishNote" placeholder="Ej. Asar sin aceite o agregar limón al gusto" />
+          </div>
+        </div>
+
+        <!-- Ingredientes del Platillo en Construcción -->
+        <div class="builder-ingredients-box">
+          <div class="builder-ing-head">
+            <h4>Ingredientes del platillo</h4>
+            <div class="macro-stacked-bar builder-macro-bar" aria-label="Distribución de macros del platillo">
+              <div class="bar-seg bar-p" id="bBarP" style="width: 33%"></div>
+              <div class="bar-seg bar-c" id="bBarC" style="width: 34%"></div>
+              <div class="bar-seg bar-g" id="bBarG" style="width: 33%"></div>
+            </div>
+          </div>
+
+          <table class="ingredients-table" id="builderIngTable">
+            <thead>
+              <tr>
+                <th>Ingrediente</th>
+                <th>Cantidad</th>
+                <th>Referencia kcal</th>
+                <th style="text-align:right;">Aporte</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="builderIngTbody"></tbody>
+          </table>
+
+          <form class="quick-add-row builder-add-form" id="builderAddIngForm">
+            <input
+              type="text"
+              name="bIngName"
+              list="foodCatalogDatalist"
+              placeholder="+ Agregar ingrediente del catálogo o escribe uno nuevo..."
+              required
+            />
+            <input type="number" name="bIngAmount" min="0" step="any" value="100" placeholder="Cant." required />
+            <select name="bIngUnit" class="unit-select" style="margin-left:0;">
+              <option value="g">g</option>
+              <option value="ml">ml</option>
+              <option value="pza">pza</option>
+              <option value="1/4 taza">¼ taza</option>
+              <option value="1/3 taza">⅓ taza</option>
+              <option value="1/2 taza">½ taza</option>
+              <option value="2/3 taza">⅔ taza</option>
+              <option value="3/4 taza">¾ taza</option>
+              <option value="taza">1 taza</option>
+              <option value="1 1/2 tazas">1 ½ tazas</option>
+              <option value="2 tazas">2 tazas</option>
+            </select>
+            <button type="submit" class="btn btn-soft btn-sm">+ Agregar</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnBuilderOnlineIng">🌐 Buscar en línea</button>
+          </form>
+        </div>
+
+        <div class="builder-actions">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost" id="btnBuilderClear">Limpiar formulario</button>
+            <button type="button" class="btn btn-ghost" id="btnBuilderCopyText" title="Copiar este platillo en texto">📋 Copiar texto</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-soft" id="btnBuilderSaveAndAdd">💾 Guardar y agregar a un menú</button>
+            <button type="button" class="btn btn-primary" id="btnBuilderSave">💾 Guardar platillo</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Biblioteca / Recetario de Platillos Guardados -->
+      <div class="studio-library-section">
+        <div class="studio-lib-toolbar">
+          <div class="search-box">
+            <span class="search-ico">🔍</span>
+            <input type="text" id="librarySearchInput" placeholder="Buscar en tus platillos y recetario..." />
+          </div>
+          <div class="source-pills" id="libraryFilterPills">
+            <button type="button" class="source-pill active" data-lib-filter="all">Todos</button>
+            <button type="button" class="source-pill" data-lib-filter="custom">⭐ Mis creados</button>
+            <button type="button" class="source-pill" data-lib-filter="pdf">📄 De los PDFs</button>
+          </div>
+        </div>
+
+        <div class="recipe-grid" id="recipeLibraryGrid"></div>
+      </div>
+    </section>
+
+    <!-- Pie de página con referencias nutricionales -->
+    <footer class="app-footer" aria-label="Referencias de información nutricional">
+      <div class="footer-title">📖 Referencias de consulta nutricional</div>
+      <div class="footer-links">
+        <a class="ref-link" href="https://mx.openfoodfacts.org/" target="_blank" rel="noopener noreferrer">Open Food Facts México (mx.openfoodfacts.org) ↗</a>
+        <span class="footer-sep">·</span>
+        <a class="ref-link" href="https://search.openfoodfacts.org/" target="_blank" rel="noopener noreferrer">API Open Food Facts Search ↗</a>
+        <span class="footer-sep">·</span>
+        <a class="ref-link" href="https://fdc.nal.usda.gov/" target="_blank" rel="noopener noreferrer">USDA FoodData Central (fdc.nal.usda.gov) ↗</a>
+        <span class="footer-sep">·</span>
+        <span>Catálogo base local: SMAE (Sistema Mexicano de Alimentos Equivalentes) y etiquetas comerciales</span>
+      </div>
+    </footer>
+  </main>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- MODAL: Generic Reusable Modal Shell -->
+  <div class="modal-backdrop hidden" id="modalBackdrop" role="dialog" aria-modal="true">
+    <div class="modal-dialog" id="modalDialog">
+      <div class="modal-header">
+        <h3 id="modalTitle">Título</h3>
+        <button class="icon-btn-sm" id="modalCloseBtn" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-footer" id="modalFooter"></div>
+    </div>
+  </div>
+
+  <!-- Global Datalist for Ingredient Autocomplete -->
+  <datalist id="foodCatalogDatalist"></datalist>
+
+  <script src="data.js?v=8"></script>
+  <script src="app.js?v=8"></script>
+</body>
+</html>

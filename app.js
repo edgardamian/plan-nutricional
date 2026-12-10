@@ -1,0 +1,4042 @@
+// ============================================================================
+// Mi Plan Nutricional & Calculadora de Calorías - Lógica Interactiva
+// ============================================================================
+
+(function () {
+  'use strict';
+
+  const STORAGE_KEY = 'mi_plan_nutricional_v1';
+  const RING_CIRCUMFERENCE = 2 * Math.PI * 50; // r=50 -> 314.159
+
+  const EMOJI_CHOICES = ['🍳', '🥗', '🍗', '🥩', '🐟', '🌮', '🌯', '🥪', '🥣', '🥤', '☕', '🍓', '🍌', '🥖', '🍞', '🌽', '🍚', '🧀', '🥞', '🍋', '🍈', '🍷', '🥬', '🍽️'];
+
+  // --------------------------------------------------------------------------
+  // State Management
+  // --------------------------------------------------------------------------
+  let state = loadState();
+  let filterText = '';
+  let activeView = 'menus'; // 'menus' | 'dishes'
+  let libraryFilter = 'all'; // 'all' | 'custom' | 'pdf'
+  let librarySearch = '';
+  let builderDraft = createEmptyBuilderDraft();
+
+  function createEmptyBuilderDraft() {
+    return {
+      editingId: null,
+      name: '',
+      icon: '🍽️',
+      category: 'Comida',
+      note: '',
+      ingredients: []
+    };
+  }
+
+  function uid(prefix = 'id') {
+    return prefix + '_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
+  }
+
+  function clone(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.menus) && parsed.menus.length > 0) {
+          if (!Array.isArray(parsed.catalog) || parsed.catalog.length === 0) {
+            parsed.catalog = clone(window.FOOD_CATALOG);
+          } else {
+            // Sincronizar cupGrams de nuevos alimentos base en catálogos guardados
+            parsed.catalog.forEach(item => {
+              if (!item.cupGrams) {
+                const def = (window.FOOD_CATALOG || []).find(
+                  f => f.id === item.id || f.name.trim().toLowerCase() === String(item.name || '').trim().toLowerCase()
+                );
+                if (def && def.cupGrams) item.cupGrams = def.cupGrams;
+              }
+            });
+          }
+          if (!Array.isArray(parsed.customDishes)) {
+            parsed.customDishes = [];
+          }
+          if (!parsed.macroGoals) {
+            parsed.macroGoals = { pPct: 25, cPct: 45, gPct: 30 };
+          }
+          if (!parsed.menus.some(m => m.id === parsed.activeMenuId)) {
+            parsed.activeMenuId = parsed.menus[0].id;
+          }
+          // Migrar nombres con fechas de la versión inicial a Menú 1..5
+          const renamedDefaults = {
+            menu_lun_2_nov: { old: 'Lunes 2 de Noviembre', next: 'Menú 1' },
+            menu_mar_3_nov: { old: 'Martes 3 de Noviembre', next: 'Menú 2' },
+            menu_mie_4_nov: { old: 'Miércoles 4 de Noviembre', next: 'Menú 3' },
+            menu_mie_2_dic: { old: 'Miércoles 2 de Diciembre', next: 'Menú 4' },
+            menu_jue_3_dic: { old: 'Jueves 3 de Diciembre', next: 'Menú 5' }
+          };
+          parsed.menus.forEach(m => {
+            const rule = renamedDefaults[m.id];
+            if (rule && m.title === rule.old) {
+              m.title = rule.next;
+              m.shortTitle = rule.next;
+            }
+          });
+          return parsed;
+        }
+      }
+    } catch (e) {
+      console.warn('No se pudo leer localStorage, usando valores por defecto.', e);
+    }
+    const defaultMenus = window.createDefaultMenus();
+    return {
+      menus: defaultMenus,
+      catalog: clone(window.FOOD_CATALOG),
+      customDishes: [],
+      activeMenuId: defaultMenus[0].id,
+      kcalGoal: 2300,
+      macroGoals: { pPct: 25, cPct: 45, gPct: 30 }
+    };
+  }
+
+  function saveState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {
+      console.warn('Error guardando estado:', e);
+    }
+  }
+
+  function getActiveMenu() {
+    return state.menus.find(m => m.id === state.activeMenuId) || state.menus[0];
+  }
+
+  function getEffectiveGoal(menu) {
+    const custom = menu && Number(menu.customGoal);
+    if (Number.isFinite(custom) && custom > 0) return custom;
+    return Math.max(1, Number(state.kcalGoal) || 2300);
+  }
+
+  function getMacroTargetsGrams(kcalGoal) {
+    const mg = state.macroGoals || { pPct: 25, cPct: 45, gPct: 30 };
+    const pPct = Math.max(0, Number(mg.pPct) || 0);
+    const cPct = Math.max(0, Number(mg.cPct) || 0);
+    const gPct = Math.max(0, Number(mg.gPct) || 0);
+    return {
+      p: (kcalGoal * (pPct / 100)) / 4,
+      c: (kcalGoal * (cPct / 100)) / 4,
+      g: (kcalGoal * (gPct / 100)) / 9,
+      pPct,
+      cPct,
+      gPct
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // Unidades de medida y equivalencias de taza (¼, ⅓, ½, ⅔, ¾, 1, 1½, 2, 3 tazas)
+  // --------------------------------------------------------------------------
+  const CUP_ORDER = [
+    '1/4 taza',
+    '1/3 taza',
+    '1/2 taza',
+    '2/3 taza',
+    '3/4 taza',
+    'taza',
+    '1 1/2 tazas',
+    '2 tazas',
+    '2 1/2 tazas',
+    '3 tazas'
+  ];
+
+  const CUP_UNIT_FACTORS = {
+    '1/4 taza': 0.25,
+    '1/3 taza': 1 / 3,
+    '1/2 taza': 0.5,
+    '2/3 taza': 2 / 3,
+    '3/4 taza': 0.75,
+    'taza': 1,
+    '1 1/2 tazas': 1.5,
+    '2 tazas': 2,
+    '2 1/2 tazas': 2.5,
+    '3 tazas': 3
+  };
+
+  const UNIT_OPTIONS = [
+    { value: 'g', label: 'g' },
+    { value: 'ml', label: 'ml' },
+    { value: 'pza', label: 'pza' },
+    { value: '1/4 taza', label: '¼ taza' },
+    { value: '1/3 taza', label: '⅓ taza' },
+    { value: '1/2 taza', label: '½ taza' },
+    { value: '2/3 taza', label: '⅔ taza' },
+    { value: '3/4 taza', label: '¾ taza' },
+    { value: 'taza', label: '1 taza' },
+    { value: '1 1/2 tazas', label: '1 ½ tazas' },
+    { value: '2 tazas', label: '2 tazas' },
+    { value: '2 1/2 tazas', label: '2 ½ tazas' },
+    { value: '3 tazas', label: '3 tazas' }
+  ];
+
+  function isCupUnit(unit) {
+    return Object.prototype.hasOwnProperty.call(CUP_UNIT_FACTORS, unit);
+  }
+
+  function stepCupUnit(ing, dir) {
+    const idx = CUP_ORDER.indexOf(ing.unit);
+    const curr = idx >= 0 ? idx : CUP_ORDER.indexOf('taza');
+    const nextIdx = Math.max(0, Math.min(CUP_ORDER.length - 1, curr + dir));
+    ing.unit = CUP_ORDER[nextIdx];
+    ing.amount = 1;
+  }
+
+  function formatCupEquivText(ing) {
+    if (!isCupUnit(ing.unit)) return '';
+    const grams = Math.round((Number(ing.amount) || 1) * CUP_UNIT_FACTORS[ing.unit] * getCupGrams(ing));
+    return `~${grams} ${getIngredientBaseUnit(ing)}`;
+  }
+
+  function getUnitLabel(unit) {
+    const found = UNIT_OPTIONS.find(u => u.value === unit);
+    return found ? found.label : unit;
+  }
+
+  function renderUnitOptionsHtml(selectedUnit) {
+    return UNIT_OPTIONS.map(
+      u => `<option value="${u.value}" ${selectedUnit === u.value ? 'selected' : ''}>${u.label}</option>`
+    ).join('');
+  }
+
+  function findDefaultCatalogMeta(ing) {
+    if (!ing) return null;
+    const all = [...(state.catalog || []), ...(window.FOOD_CATALOG || [])];
+    if (ing.catalogId) {
+      const byId = all.find(f => f.id === ing.catalogId);
+      if (byId) return byId;
+    }
+    const clean = String(ing.name || '').trim().toLowerCase();
+    if (!clean) return null;
+    return all.find(f => f.name.trim().toLowerCase() === clean) || null;
+  }
+
+  function getIngredientBaseUnit(ing) {
+    if (ing.baseUnit === 'ml' || ing.baseUnit === 'g') return ing.baseUnit;
+    if (ing.unit === 'ml' || ing.unit === 'g') return ing.unit;
+    const meta = findDefaultCatalogMeta(ing);
+    if (meta && (meta.unit === 'ml' || meta.unit === 'g')) return meta.unit;
+    return 'g';
+  }
+
+  function getCupGrams(ing) {
+    const explicit = Number(ing.cupGrams);
+    if (Number.isFinite(explicit) && explicit > 0) return explicit;
+    const clean = String(ing.name || '').trim().toLowerCase();
+    const sources = [state.catalog || [], window.FOOD_CATALOG || []];
+    for (const list of sources) {
+      const hit =
+        (ing.catalogId && list.find(f => f.id === ing.catalogId && Number(f.cupGrams) > 0)) ||
+        (clean && list.find(f => f.name.trim().toLowerCase() === clean && Number(f.cupGrams) > 0));
+      if (hit) return Number(hit.cupGrams);
+    }
+    return getIngredientBaseUnit(ing) === 'ml' ? 240 : 150;
+  }
+
+  function formatIngBaseLabel(ing) {
+    if (ing.unit === 'pza') {
+      return `${fmt(ing.kcal100)} / pza`;
+    }
+    if (isCupUnit(ing.unit)) {
+      const cupG = getCupGrams(ing);
+      const baseU = getIngredientBaseUnit(ing);
+      return `1 taza = ${Math.round(cupG)} ${baseU}`;
+    }
+    return `${fmt(ing.kcal100)} / 100${ing.unit}`;
+  }
+
+  function convertIngredientUnit(ing, newUnit) {
+    const oldUnit = ing.unit;
+    if (oldUnit === newUnit) return;
+
+    // Guardar unidad base g/ml antes de cambiar a taza
+    if (oldUnit === 'g' || oldUnit === 'ml') {
+      ing.baseUnit = oldUnit;
+    }
+
+    const cupG = getCupGrams(ing);
+    ing.cupGrams = cupG;
+
+    // Al elegir una medida de taza (ej. ½ taza, ¼ taza, 1 taza), esa medida ES la cantidad exacta
+    if (isCupUnit(newUnit)) {
+      ing.unit = newUnit;
+      ing.amount = 1;
+      return;
+    }
+
+    // Al volver de taza a g / ml, convertir exactamente a los gramos/ml equivalentes
+    if (isCupUnit(oldUnit) && (newUnit === 'g' || newUnit === 'ml')) {
+      const grams = (Number(ing.amount) || 1) * CUP_UNIT_FACTORS[oldUnit] * cupG;
+      ing.unit = newUnit;
+      ing.amount = Math.round(grams);
+      return;
+    }
+
+    if (newUnit === 'pza' && (oldUnit === 'g' || oldUnit === 'ml' || isCupUnit(oldUnit))) {
+      ing.unit = newUnit;
+      ing.amount = 1;
+      return;
+    }
+
+    ing.unit = newUnit;
+  }
+
+  // --------------------------------------------------------------------------
+  // Nutrition Calculations
+  // --------------------------------------------------------------------------
+  function calcIngredient(ing, servings = 1) {
+    const amount = Math.max(0, Number(ing.amount) || 0);
+    const mult = Number(servings) || 1;
+    let factor;
+    if (ing.unit === 'pza') {
+      factor = amount * mult;
+    } else if (isCupUnit(ing.unit)) {
+      const grams = amount * CUP_UNIT_FACTORS[ing.unit] * getCupGrams(ing) * mult;
+      factor = grams / 100;
+    } else {
+      factor = (amount * mult) / 100;
+    }
+    return {
+      kcal: (Number(ing.kcal100) || 0) * factor,
+      p: (Number(ing.p100) || 0) * factor,
+      c: (Number(ing.c100) || 0) * factor,
+      g: (Number(ing.g100) || 0) * factor
+    };
+  }
+
+  function calcDish(dish) {
+    const mult = Number(dish.servings) || 1;
+    return dish.ingredients.reduce(
+      (acc, ing) => {
+        const v = calcIngredient(ing, mult);
+        acc.kcal += v.kcal;
+        acc.p += v.p;
+        acc.c += v.c;
+        acc.g += v.g;
+        return acc;
+      },
+      { kcal: 0, p: 0, c: 0, g: 0 }
+    );
+  }
+
+  function calcMeal(meal) {
+    return meal.dishes.reduce(
+      (acc, dish) => {
+        if (!dish.enabled) return acc;
+        const v = calcDish(dish);
+        acc.kcal += v.kcal;
+        acc.p += v.p;
+        acc.c += v.c;
+        acc.g += v.g;
+        return acc;
+      },
+      { kcal: 0, p: 0, c: 0, g: 0 }
+    );
+  }
+
+  function calcMenu(menu) {
+    return menu.meals.reduce(
+      (acc, meal) => {
+        const v = calcMeal(meal);
+        acc.kcal += v.kcal;
+        acc.p += v.p;
+        acc.c += v.c;
+        acc.g += v.g;
+        return acc;
+      },
+      { kcal: 0, p: 0, c: 0, g: 0 }
+    );
+  }
+
+  function fmt(num, dec = 0) {
+    const n = Number(num) || 0;
+    return dec === 0 ? Math.round(n).toLocaleString('es-MX') : n.toFixed(dec);
+  }
+
+  function escHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  // --------------------------------------------------------------------------
+  // Toast Notifications
+  // --------------------------------------------------------------------------
+  function showToast(msg) {
+    const container = document.getElementById('toastContainer');
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transition = 'opacity 0.25s ease';
+      setTimeout(() => el.remove(), 260);
+    }, 2400);
+  }
+
+  // --------------------------------------------------------------------------
+  // Datalist & Catalog Lookup
+  // --------------------------------------------------------------------------
+  function refreshFoodDatalist() {
+    const dl = document.getElementById('foodCatalogDatalist');
+    dl.innerHTML = state.catalog
+      .map(f => `<option value="${escHtml(f.name)}">${escHtml(f.name)} (${f.kcal} kcal/${f.unit === 'pza' ? 'pza' : '100' + f.unit})</option>`)
+      .join('');
+  }
+
+  function findCatalogByName(name) {
+    const clean = String(name || '').trim().toLowerCase();
+    if (!clean) return null;
+    return state.catalog.find(f => f.name.trim().toLowerCase() === clean) || null;
+  }
+
+  // --------------------------------------------------------------------------
+  // Render Top Tabs
+  // --------------------------------------------------------------------------
+  function renderDayTabs() {
+    const wrap = document.getElementById('dayTabs');
+    const html = state.menus
+      .map(menu => {
+        const totals = calcMenu(menu);
+        const isActive = activeView === 'menus' && menu.id === state.activeMenuId;
+        return `
+          <button class="day-tab ${isActive ? 'active' : ''}" data-menu-id="${menu.id}">
+            <span>${escHtml(menu.shortTitle || menu.title)}</span>
+            <span class="day-tab-kcal" data-tab-kcal="${menu.id}">${fmt(totals.kcal)} kcal</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    wrap.innerHTML =
+      html +
+      `<button class="day-tab day-tab-add" id="btnAddMenuTab" title="Crear un nuevo menú personalizado">+ Nuevo menú</button>`;
+
+    wrap.querySelectorAll('.day-tab[data-menu-id]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.activeMenuId = btn.dataset.menuId;
+        saveState();
+        setActiveView('menus');
+      });
+    });
+
+    document.getElementById('btnAddMenuTab').addEventListener('click', openNewMenuModal);
+  }
+
+  // --------------------------------------------------------------------------
+  // Render / Update Dashboard (can be called live without tearing down DOM!)
+  // --------------------------------------------------------------------------
+  function updateDashboard() {
+    const menu = getActiveMenu();
+    const totals = calcMenu(menu);
+    const goal = getEffectiveGoal(menu);
+    const hasCustomGoal = Number(menu.customGoal) > 0;
+
+    document.getElementById('currentMenuTitle').textContent = menu.title;
+    document.getElementById('currentMenuSource').textContent = menu.sourcePdf
+      ? `Archivo origen: ${menu.sourcePdf}`
+      : 'Menú personalizado';
+    document.getElementById('btnDeleteMenu').style.display = state.menus.length > 1 ? '' : 'none';
+    const goalLabelEl = document.getElementById('goalBoxLabel');
+    if (goalLabelEl) {
+      goalLabelEl.textContent = hasCustomGoal ? `Meta de ${menu.shortTitle}` : 'Meta diaria';
+    }
+
+    const goalInput = document.getElementById('kcalGoalInput');
+    if (document.activeElement !== goalInput) {
+      goalInput.value = goal;
+    }
+
+    // Ring
+    document.getElementById('totalKcal').textContent = fmt(totals.kcal);
+    const ratio = totals.kcal / goal;
+    const clamped = Math.min(ratio, 1);
+    const ringFg = document.getElementById('kcalRingFg');
+    ringFg.setAttribute('stroke-dashoffset', (RING_CIRCUMFERENCE * (1 - clamped)).toFixed(2));
+    ringFg.classList.toggle('over-goal', totals.kcal > goal * 1.03);
+
+    // Diff text
+    const diff = Math.round(goal - totals.kcal);
+    const diffEl = document.getElementById('kcalGoalDiff');
+    if (diff >= 0) {
+      diffEl.textContent = `Faltan ${diff.toLocaleString('es-MX')} kcal (${Math.round(ratio * 100)}%)`;
+      diffEl.classList.remove('over');
+    } else {
+      diffEl.textContent = `+${Math.abs(diff).toLocaleString('es-MX')} kcal sobre meta (${Math.round(ratio * 100)}%)`;
+      diffEl.classList.add('over');
+    }
+
+    // Macros
+    const pKcal = totals.p * 4;
+    const cKcal = totals.c * 4;
+    const gKcal = totals.g * 9;
+    const macroKcalSum = pKcal + cKcal + gKcal || 1;
+
+    const pPct = Math.round((pKcal / macroKcalSum) * 100);
+    const cPct = Math.round((cKcal / macroKcalSum) * 100);
+    const gPct = Math.max(0, 100 - pPct - cPct);
+
+    const targets = getMacroTargetsGrams(goal);
+
+    document.getElementById('macroPGrams').textContent = `${fmt(totals.p, 1)} g`;
+    document.getElementById('macroPPct').textContent = `${pPct}%`;
+    document.getElementById('macroPKcal').textContent = `${fmt(pKcal)} kcal`;
+    document.getElementById('macroPTarget').textContent = `Meta ${fmt(targets.p)} g`;
+    document.getElementById('macroPBar').style.width = `${Math.min(100, targets.p > 0 ? (totals.p / targets.p) * 100 : 0).toFixed(1)}%`;
+
+    document.getElementById('macroCGrams').textContent = `${fmt(totals.c, 1)} g`;
+    document.getElementById('macroCPct').textContent = `${cPct}%`;
+    document.getElementById('macroCKcal').textContent = `${fmt(cKcal)} kcal`;
+    document.getElementById('macroCTarget').textContent = `Meta ${fmt(targets.c)} g`;
+    document.getElementById('macroCBar').style.width = `${Math.min(100, targets.c > 0 ? (totals.c / targets.c) * 100 : 0).toFixed(1)}%`;
+
+    document.getElementById('macroGGrams').textContent = `${fmt(totals.g, 1)} g`;
+    document.getElementById('macroGPct').textContent = `${gPct}%`;
+    document.getElementById('macroGKcal').textContent = `${fmt(gKcal)} kcal`;
+    document.getElementById('macroGTarget').textContent = `Meta ${fmt(targets.g)} g`;
+    document.getElementById('macroGBar').style.width = `${Math.min(100, targets.g > 0 ? (totals.g / targets.g) * 100 : 0).toFixed(1)}%`;
+
+    document.getElementById('barP').style.width = `${pPct}%`;
+    document.getElementById('barC').style.width = `${cPct}%`;
+    document.getElementById('barG').style.width = `${gPct}%`;
+
+    // Tab pill for active day
+    const tabKcalEl = document.querySelector(`[data-tab-kcal="${menu.id}"]`);
+    if (tabKcalEl) {
+      tabKcalEl.textContent = `${fmt(totals.kcal)} kcal`;
+    }
+
+    // Meal quick pills
+    const pillsBar = document.getElementById('mealPillsBar');
+    pillsBar.innerHTML = menu.meals
+      .map(meal => {
+        const mt = calcMeal(meal);
+        return `
+          <a class="meal-pill" href="#meal-${meal.id}">
+            <span>${escHtml(meal.name)}</span>
+            <span class="meal-pill-kcal">${fmt(mt.kcal)} kcal</span>
+          </a>
+        `;
+      })
+      .join('');
+  }
+
+  // Update all live numbers inside meals/dishes/ingredients WITHOUT destroying focus
+  function updateLiveTotalsInPlace() {
+    const menu = getActiveMenu();
+
+    menu.meals.forEach(meal => {
+      const mt = calcMeal(meal);
+      const mealKcalEl = document.querySelector(`[data-meal-kcal="${meal.id}"]`);
+      const mealMacroEl = document.querySelector(`[data-meal-macros="${meal.id}"]`);
+      if (mealKcalEl) mealKcalEl.textContent = `${fmt(mt.kcal)} kcal`;
+      if (mealMacroEl) mealMacroEl.textContent = `P ${fmt(mt.p, 0)}g · C ${fmt(mt.c, 0)}g · G ${fmt(mt.g, 0)}g`;
+
+      meal.dishes.forEach(dish => {
+        const dt = calcDish(dish);
+        const dishKcalEl = document.querySelector(`[data-dish-kcal="${dish.id}"]`);
+        const dishMacroEl = document.querySelector(`[data-dish-macros="${dish.id}"]`);
+        if (dishKcalEl) dishKcalEl.innerHTML = `${fmt(dt.kcal)} <small>kcal</small>`;
+        if (dishMacroEl) {
+          dishMacroEl.innerHTML = `
+            <span class="mp">P ${fmt(dt.p, 1)}g</span>
+            <span class="mc">C ${fmt(dt.c, 1)}g</span>
+            <span class="mg">G ${fmt(dt.g, 1)}g</span>
+          `;
+        }
+
+        const mult = Number(dish.servings) || 1;
+        dish.ingredients.forEach(ing => {
+          const it = calcIngredient(ing, mult);
+          const ingKcalEl = document.querySelector(`[data-ing-kcal="${ing.id}"]`);
+          const ingMacroEl = document.querySelector(`[data-ing-macros="${ing.id}"]`);
+          const ingBaseEl = document.querySelector(`[data-ing-base="${ing.id}"]`);
+          if (ingKcalEl) ingKcalEl.textContent = `${fmt(it.kcal)} kcal`;
+          if (ingMacroEl) ingMacroEl.textContent = `P ${fmt(it.p, 1)} · C ${fmt(it.c, 1)} · G ${fmt(it.g, 1)}`;
+          if (ingBaseEl) {
+            ingBaseEl.textContent = formatIngBaseLabel(ing);
+          }
+          const ingEquivEl = document.querySelector(`[data-ing-equiv="${ing.id}"]`);
+          if (ingEquivEl) {
+            ingEquivEl.textContent = formatCupEquivText(ing);
+          }
+        });
+      });
+    });
+
+    updateDashboard();
+    saveState();
+  }
+
+  // --------------------------------------------------------------------------
+  // Render Meals & Dishes
+  // --------------------------------------------------------------------------
+  function renderMeals() {
+    const menu = getActiveMenu();
+    const container = document.getElementById('mealsContainer');
+    const q = filterText.trim().toLowerCase();
+
+    if (!menu.meals.length) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <p>Este menú no tiene tiempos de comida todavía.</p>
+          <button class="btn btn-primary" onclick="document.getElementById('btnAddMeal').click()">+ Agregar tiempo de comida</button>
+        </div>
+      `;
+      return;
+    }
+
+    let anyVisible = false;
+
+    const sectionsHtml = menu.meals
+      .map(meal => {
+        const visibleDishes = meal.dishes.filter(d => {
+          if (!q) return true;
+          if (d.name.toLowerCase().includes(q)) return true;
+          if (meal.name.toLowerCase().includes(q)) return true;
+          return d.ingredients.some(i => i.name.toLowerCase().includes(q));
+        });
+
+        if (q && visibleDishes.length === 0) return '';
+        anyVisible = true;
+
+        const mt = calcMeal(meal);
+
+        const dishesHtml = visibleDishes.length
+          ? visibleDishes.map(dish => renderDishCardHtml(meal.id, dish)).join('')
+          : `<div class="empty-state" style="padding:18px;">Sin platillos en este horario. Haz clic en <strong>+ Platillo</strong> para agregar uno.</div>`;
+
+        return `
+          <section class="meal-section" id="meal-${meal.id}" data-meal-id="${meal.id}">
+            <div class="meal-header">
+              <div class="meal-header-left">
+                <h3 class="meal-title">${escHtml(meal.name)}</h3>
+                ${meal.time ? `<span class="meal-time-badge">🕒 ${escHtml(meal.time)}</span>` : ''}
+                <button class="icon-btn-sm" data-action="copy-meal" data-meal-id="${meal.id}" title="Copiar texto de este tiempo de comida">📋</button>
+                <button class="icon-btn-sm" data-action="edit-meal" data-meal-id="${meal.id}" title="Editar nombre/horario">✏️</button>
+                <button class="icon-btn-sm danger" data-action="delete-meal" data-meal-id="${meal.id}" title="Eliminar tiempo de comida">🗑️</button>
+              </div>
+              <div class="meal-header-right">
+                <div class="meal-subtotal">
+                  <span data-meal-kcal="${meal.id}">${fmt(mt.kcal)} kcal</span>
+                  <span class="meal-subtotal-macros" data-meal-macros="${meal.id}">P ${fmt(mt.p, 0)}g · C ${fmt(mt.c, 0)}g · G ${fmt(mt.g, 0)}g</span>
+                </div>
+                <button class="btn btn-soft btn-sm" data-action="add-dish" data-meal-id="${meal.id}">+ Platillo</button>
+              </div>
+            </div>
+            <div class="dishes-list">${dishesHtml}</div>
+          </section>
+        `;
+      })
+      .join('');
+
+    if (!anyVisible) {
+      container.innerHTML = `<div class="empty-state">No se encontraron platillos ni ingredientes que coincidan con "<strong>${escHtml(filterText)}</strong>".</div>`;
+      return;
+    }
+
+    container.innerHTML = sectionsHtml;
+    bindMealsEvents();
+  }
+
+  function renderDishCardHtml(mealId, dish) {
+    const dt = calcDish(dish);
+    const mult = Number(dish.servings) || 1;
+    const servingsOptions = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+
+    const rowsHtml = dish.ingredients
+      .map(ing => {
+        const it = calcIngredient(ing, mult);
+        const perLabel = ing.unit === 'pza' ? 'pza' : '100' + ing.unit;
+        return `
+          <tr data-ing-row="${ing.id}">
+            <td class="ing-name-cell">
+              <input
+                type="text"
+                class="ing-name-input"
+                list="foodCatalogDatalist"
+                value="${escHtml(ing.name)}"
+                data-action="ing-name"
+                data-meal-id="${mealId}"
+                data-dish-id="${dish.id}"
+                data-ing-id="${ing.id}"
+                placeholder="Nombre del ingrediente"
+              />
+              <input
+                type="text"
+                class="ing-measure-input"
+                value="${escHtml(ing.measure || '')}"
+                data-action="ing-measure"
+                data-meal-id="${mealId}"
+                data-dish-id="${dish.id}"
+                data-ing-id="${ing.id}"
+                placeholder="Equivalencia (ej. 1 pieza, ½ taza)"
+              />
+            </td>
+            <td style="white-space:nowrap;">
+              ${
+                isCupUnit(ing.unit)
+                  ? `
+                    <div class="cup-stepper">
+                      <button type="button" class="qty-btn" data-action="qty-dec" data-meal-id="${mealId}" data-dish-id="${dish.id}" data-ing-id="${ing.id}" title="Medida anterior">−</button>
+                      <select class="unit-select" data-action="ing-unit" data-meal-id="${mealId}" data-dish-id="${dish.id}" data-ing-id="${ing.id}">
+                        ${renderUnitOptionsHtml(ing.unit)}
+                      </select>
+                      <button type="button" class="qty-btn" data-action="qty-inc" data-meal-id="${mealId}" data-dish-id="${dish.id}" data-ing-id="${ing.id}" title="Siguiente medida">+</button>
+                    </div>
+                    <span class="cup-equiv-tag" data-ing-equiv="${ing.id}">${formatCupEquivText(ing)}</span>
+                  `
+                  : `
+                    <div class="qty-stepper">
+                      <button type="button" class="qty-btn" data-action="qty-dec" data-meal-id="${mealId}" data-dish-id="${dish.id}" data-ing-id="${ing.id}" title="Disminuir cantidad">−</button>
+                      <input
+                        type="number"
+                        class="qty-input"
+                        min="0"
+                        step="any"
+                        value="${ing.amount}"
+                        data-action="ing-amount"
+                        data-meal-id="${mealId}"
+                        data-dish-id="${dish.id}"
+                        data-ing-id="${ing.id}"
+                      />
+                      <button type="button" class="qty-btn" data-action="qty-inc" data-meal-id="${mealId}" data-dish-id="${dish.id}" data-ing-id="${ing.id}" title="Aumentar cantidad">+</button>
+                    </div>
+                    <select class="unit-select" data-action="ing-unit" data-meal-id="${mealId}" data-dish-id="${dish.id}" data-ing-id="${ing.id}">
+                      ${renderUnitOptionsHtml(ing.unit)}
+                    </select>
+                  `
+              }
+            </td>
+            <td>
+              <button
+                type="button"
+                class="kcal100-btn"
+                data-action="edit-ing-nutr"
+                data-meal-id="${mealId}"
+                data-dish-id="${dish.id}"
+                data-ing-id="${ing.id}"
+                title="Haz clic para ajustar kcal, macros y peso de 1 taza"
+              >
+                <span data-ing-base="${ing.id}">${formatIngBaseLabel(ing)}</span> ✎
+              </button>
+            </td>
+            <td style="text-align:right;">
+              <div class="ing-kcal-val" data-ing-kcal="${ing.id}">${fmt(it.kcal)} kcal</div>
+              <div class="ing-macros-val" data-ing-macros="${ing.id}">P ${fmt(it.p, 1)} · C ${fmt(it.c, 1)} · G ${fmt(it.g, 1)}</div>
+            </td>
+            <td style="text-align:right; width:36px;">
+              <button
+                type="button"
+                class="icon-btn-sm danger"
+                data-action="delete-ing"
+                data-meal-id="${mealId}"
+                data-dish-id="${dish.id}"
+                data-ing-id="${ing.id}"
+                title="Quitar ingrediente"
+              >×</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    return `
+      <article class="dish-card ${dish.enabled ? '' : 'disabled'}" data-dish-id="${dish.id}">
+        <div class="dish-header">
+          <div class="dish-title-group">
+            <input
+              type="checkbox"
+              class="dish-check"
+              ${dish.enabled ? 'checked' : ''}
+              data-action="toggle-dish"
+              data-meal-id="${mealId}"
+              data-dish-id="${dish.id}"
+              title="Incluir o excluir platillo del total diario"
+            />
+            <div class="dish-emoji" title="Platillo">${escHtml(dish.icon || '🍽️')}</div>
+            <input
+              type="text"
+              class="dish-name-input"
+              value="${escHtml(dish.name)}"
+              data-action="dish-name"
+              data-meal-id="${mealId}"
+              data-dish-id="${dish.id}"
+              aria-label="Nombre del platillo"
+            />
+          </div>
+
+          <div class="dish-controls">
+            <div class="servings-control" title="Multiplicador de porciones del platillo">
+              <span>Porción</span>
+              <select data-action="dish-servings" data-meal-id="${mealId}" data-dish-id="${dish.id}">
+                ${servingsOptions
+                  .map(v => `<option value="${v}" ${Number(dish.servings) === v ? 'selected' : ''}>${v}×</option>`)
+                  .join('')}
+              </select>
+            </div>
+
+            <div class="dish-macro-mini" data-dish-macros="${dish.id}">
+              <span class="mp">P ${fmt(dt.p, 1)}g</span>
+              <span class="mc">C ${fmt(dt.c, 1)}g</span>
+              <span class="mg">G ${fmt(dt.g, 1)}g</span>
+            </div>
+
+            <div class="dish-kcal-badge" data-dish-kcal="${dish.id}">${fmt(dt.kcal)} <small>kcal</small></div>
+
+            <button type="button" class="icon-btn-sm" data-action="copy-dish" data-meal-id="${mealId}" data-dish-id="${dish.id}" title="Copiar texto del platillo (para otras apps o consultar)">📋</button>
+            <button type="button" class="icon-btn-sm" data-action="swap-dish" data-meal-id="${mealId}" data-dish-id="${dish.id}" title="Cambiar por otro platillo">🔄</button>
+            <button type="button" class="icon-btn-sm" data-action="edit-dish-meta" data-meal-id="${mealId}" data-dish-id="${dish.id}" title="Editar ícono, nota o duplicar">⚙️</button>
+            <button type="button" class="icon-btn-sm danger" data-action="delete-dish" data-meal-id="${mealId}" data-dish-id="${dish.id}" title="Eliminar platillo">🗑️</button>
+          </div>
+        </div>
+
+        ${dish.note ? `<div class="dish-note">💡 <strong>Nota:</strong> ${escHtml(dish.note)}</div>` : ''}
+
+        <table class="ingredients-table">
+          <thead>
+            <tr>
+              <th>Ingrediente</th>
+              <th>Cantidad</th>
+              <th>Referencia kcal</th>
+              <th style="text-align:right;">Aporte</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml || `<tr><td colspan="5" style="text-align:center;color:var(--text-light);padding:12px;">Sin ingredientes aún. Agrega uno abajo.</td></tr>`}
+          </tbody>
+        </table>
+
+        <div class="dish-footer">
+          <form class="quick-add-row" data-action="quick-add-ing" data-meal-id="${mealId}" data-dish-id="${dish.id}">
+            <input
+              type="text"
+              name="ingName"
+              list="foodCatalogDatalist"
+              placeholder="+ Agregar ingrediente (escribe o elige del catálogo)..."
+              required
+            />
+            <input type="number" name="ingAmount" min="0" step="any" value="50" placeholder="Cant." required />
+            <select name="ingUnit" class="unit-select" style="margin-left:0;">
+              ${renderUnitOptionsHtml('g')}
+            </select>
+            <button type="submit" class="btn btn-soft btn-xs">+ Agregar</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-action="online-add-ing" data-meal-id="${mealId}" data-dish-id="${dish.id}" title="Buscar calorías de un alimento en internet (Open Food Facts / USDA)">🌐 Buscar en línea</button>
+          </form>
+        </div>
+      </article>
+    `;
+  }
+
+  // --------------------------------------------------------------------------
+  // Helpers to Locate Entities in Active Menu
+  // --------------------------------------------------------------------------
+  function findMeal(mealId) {
+    return getActiveMenu().meals.find(m => m.id === mealId);
+  }
+
+  function findDish(mealId, dishId) {
+    const meal = findMeal(mealId);
+    return meal ? meal.dishes.find(d => d.id === dishId) : null;
+  }
+
+  function findIng(mealId, dishId, ingId) {
+    const dish = findDish(mealId, dishId);
+    return dish ? dish.ingredients.find(i => i.id === ingId) : null;
+  }
+
+  function smartStep(amount, unit) {
+    if (unit === '1/2 taza' || unit === '1/3 taza' || unit === '1/4 taza') return 1;
+    if (unit === 'taza' || unit === 'pza') return 0.5;
+    if (amount <= 15) return 1;
+    if (amount <= 50) return 5;
+    return 10;
+  }
+
+  // --------------------------------------------------------------------------
+  // Event Binding for Meals Container
+  // --------------------------------------------------------------------------
+  function bindMealsEvents() {
+    const container = document.getElementById('mealsContainer');
+
+    // Real-time input events
+    container.querySelectorAll('[data-action="dish-name"]').forEach(input => {
+      input.addEventListener('input', () => {
+        const dish = findDish(input.dataset.mealId, input.dataset.dishId);
+        if (dish) {
+          dish.name = input.value;
+          saveState();
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-action="ing-amount"]').forEach(input => {
+      input.addEventListener('input', () => {
+        const ing = findIng(input.dataset.mealId, input.dataset.dishId, input.dataset.ingId);
+        if (ing) {
+          ing.amount = Math.max(0, Number(input.value) || 0);
+          updateLiveTotalsInPlace();
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-action="ing-name"]').forEach(input => {
+      input.addEventListener('input', () => {
+        const ing = findIng(input.dataset.mealId, input.dataset.dishId, input.dataset.ingId);
+        if (!ing) return;
+        ing.name = input.value;
+        const match = findCatalogByName(input.value);
+        if (match) {
+          ing.catalogId = match.id;
+          ing.kcal100 = match.kcal;
+          ing.p100 = match.p;
+          ing.c100 = match.c;
+          ing.g100 = match.g;
+          ing.unit = match.unit;
+          const row = input.closest('tr');
+          const unitSel = row ? row.querySelector('[data-action="ing-unit"]') : null;
+          if (unitSel) unitSel.value = match.unit;
+        }
+        updateLiveTotalsInPlace();
+      });
+    });
+
+    container.querySelectorAll('[data-action="ing-measure"]').forEach(input => {
+      input.addEventListener('input', () => {
+        const ing = findIng(input.dataset.mealId, input.dataset.dishId, input.dataset.ingId);
+        if (ing) {
+          ing.measure = input.value;
+          saveState();
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-action="ing-unit"]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const ing = findIng(sel.dataset.mealId, sel.dataset.dishId, sel.dataset.ingId);
+        if (ing) {
+          const wasCup = isCupUnit(ing.unit);
+          convertIngredientUnit(ing, sel.value);
+          const nowCup = isCupUnit(ing.unit);
+          saveState();
+          if (wasCup !== nowCup) {
+            renderMeals();
+            updateDashboard();
+          } else {
+            updateLiveTotalsInPlace();
+          }
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-action="toggle-dish"]').forEach(chk => {
+      chk.addEventListener('change', () => {
+        const dish = findDish(chk.dataset.mealId, chk.dataset.dishId);
+        if (dish) {
+          dish.enabled = chk.checked;
+          const card = chk.closest('.dish-card');
+          if (card) card.classList.toggle('disabled', !dish.enabled);
+          updateLiveTotalsInPlace();
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-action="dish-servings"]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const dish = findDish(sel.dataset.mealId, sel.dataset.dishId);
+        if (dish) {
+          dish.servings = Number(sel.value) || 1;
+          updateLiveTotalsInPlace();
+        }
+      });
+    });
+
+    // Quick add ingredient form: auto-sync unit when picking catalog item
+    container.querySelectorAll('form[data-action="quick-add-ing"]').forEach(form => {
+      const nameInput = form.elements.ingName;
+      const amtInput = form.elements.ingAmount;
+      const unitSel = form.elements.ingUnit;
+
+      nameInput.addEventListener('input', () => {
+        const match = findCatalogByName(nameInput.value);
+        if (match && !isCupUnit(unitSel.value)) unitSel.value = match.unit;
+      });
+
+      unitSel.addEventListener('change', () => {
+        const isCup = isCupUnit(unitSel.value);
+        amtInput.classList.toggle('hidden', isCup);
+        amtInput.required = !isCup;
+        if (isCup) {
+          amtInput.value = 1;
+        } else if (unitSel.value === 'pza' && (Number(amtInput.value) === 50 || Number(amtInput.value) === 100)) {
+          amtInput.value = 1;
+        } else if ((unitSel.value === 'g' || unitSel.value === 'ml') && Number(amtInput.value) === 1) {
+          amtInput.value = 50;
+        }
+      });
+
+      form.addEventListener('submit', e => {
+        e.preventDefault();
+        const dish = findDish(form.dataset.mealId, form.dataset.dishId);
+        if (!dish) return;
+        const name = nameInput.value.trim();
+        const amount = Math.max(0, Number(amtInput.value) || 0);
+        const unit = unitSel.value;
+        if (!name) return;
+
+        const match = findCatalogByName(name);
+        if (match) {
+          dish.ingredients.push({
+            id: uid('ing'),
+            catalogId: match.id,
+            name: match.name,
+            amount,
+            unit,
+            baseUnit: match.unit,
+            cupGrams: match.cupGrams || (match.unit === 'ml' ? 240 : 150),
+            measure: '',
+            kcal100: match.kcal,
+            p100: match.p,
+            c100: match.c,
+            g100: match.g
+          });
+          saveState();
+          renderMeals();
+          updateDashboard();
+          showToast(`Agregado: ${match.name}`);
+        } else {
+          // Brand new ingredient -> prompt for kcal/macros so calories are accurate
+          openNewIngredientNutrModal(form.dataset.mealId, form.dataset.dishId, name, amount, unit);
+        }
+      });
+    });
+
+    // Click actions (delegated inside container)
+    container.querySelectorAll('button[data-action]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const { action, mealId, dishId, ingId } = btn.dataset;
+
+        if (action === 'qty-inc' || action === 'qty-dec') {
+          const ing = findIng(mealId, dishId, ingId);
+          if (!ing) return;
+          const row = btn.closest('tr');
+          if (isCupUnit(ing.unit)) {
+            stepCupUnit(ing, action === 'qty-inc' ? 1 : -1);
+            const sel = row ? row.querySelector('[data-action="ing-unit"]') : null;
+            if (sel) sel.value = ing.unit;
+          } else {
+            const step = smartStep(Number(ing.amount) || 0, ing.unit);
+            const delta = action === 'qty-inc' ? step : -step;
+            const next = Math.max(0, Number(((Number(ing.amount) || 0) + delta).toFixed(2)));
+            ing.amount = next;
+            const input = row ? row.querySelector('[data-action="ing-amount"]') : null;
+            if (input) input.value = next;
+          }
+          updateLiveTotalsInPlace();
+        } else if (action === 'delete-ing') {
+          const dish = findDish(mealId, dishId);
+          if (!dish) return;
+          dish.ingredients = dish.ingredients.filter(i => i.id !== ingId);
+          saveState();
+          renderMeals();
+          updateDashboard();
+        } else if (action === 'edit-ing-nutr') {
+          openEditIngNutrModal(mealId, dishId, ingId);
+        } else if (action === 'online-add-ing') {
+          const form = btn.closest('form');
+          const initialQuery = form ? form.elements.ingName.value.trim() : '';
+          const initialAmount = form ? Math.max(1, Number(form.elements.ingAmount.value) || 100) : 100;
+          const initialUnit = form ? form.elements.ingUnit.value : 'g';
+          openOnlineFoodSearchModal({
+            title: 'Buscar ingrediente en línea',
+            initialQuery,
+            showQty: true,
+            defaultQty: initialAmount,
+            defaultUnit: initialUnit,
+            onSelect: (food, qty) => {
+              const dish = findDish(mealId, dishId);
+              if (!dish) return;
+              const catItem = upsertCatalogItem({
+                name: food.displayName,
+                unit: food.unit,
+                kcal: food.kcal,
+                p: food.p,
+                c: food.c,
+                g: food.g,
+                category: food.sourceLabel
+              });
+              dish.ingredients.push({
+                id: uid('ing'),
+                catalogId: catItem.id,
+                name: food.displayName,
+                amount: qty,
+                unit: food.unit,
+                measure: food.brand ? food.brand : '',
+                kcal100: food.kcal,
+                p100: food.p,
+                c100: food.c,
+                g100: food.g
+              });
+              saveState();
+              renderMeals();
+              updateDashboard();
+              closeModal();
+              showToast(`Agregado desde internet: ${food.displayName}`);
+            }
+          });
+        } else if (action === 'copy-dish') {
+          const dish = findDish(mealId, dishId);
+          if (!dish) return;
+          copyTextToClipboard(formatDishAsText(dish), `Platillo copiado: ${dish.name}`);
+        } else if (action === 'copy-meal') {
+          const meal = findMeal(mealId);
+          if (!meal) return;
+          copyTextToClipboard(formatMealAsText(meal, getActiveMenu().title), `Copiado: ${meal.name}`);
+        } else if (action === 'delete-dish') {
+          const meal = findMeal(mealId);
+          if (!meal) return;
+          const dish = findDish(mealId, dishId);
+          if (confirm(`¿Eliminar el platillo "${dish?.name}"?`)) {
+            meal.dishes = meal.dishes.filter(d => d.id !== dishId);
+            saveState();
+            renderMeals();
+            updateDashboard();
+            showToast('Platillo eliminado');
+          }
+        } else if (action === 'edit-dish-meta') {
+          openEditDishMetaModal(mealId, dishId);
+        } else if (action === 'swap-dish') {
+          openSwapDishModal(mealId, dishId);
+        } else if (action === 'add-dish') {
+          openAddDishModal(mealId);
+        } else if (action === 'edit-meal') {
+          openEditMealModal(mealId);
+        } else if (action === 'delete-meal') {
+          const menu = getActiveMenu();
+          const meal = findMeal(mealId);
+          if (confirm(`¿Eliminar el tiempo de comida "${meal?.name}" y todos sus platillos?`)) {
+            menu.meals = menu.meals.filter(m => m.id !== mealId);
+            saveState();
+            renderMeals();
+            updateDashboard();
+            showToast('Tiempo de comida eliminado');
+          }
+        }
+      });
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Modal Engine
+  // --------------------------------------------------------------------------
+  const modalBackdrop = document.getElementById('modalBackdrop');
+  const modalDialog = document.getElementById('modalDialog');
+  const modalTitle = document.getElementById('modalTitle');
+  const modalBody = document.getElementById('modalBody');
+  const modalFooter = document.getElementById('modalFooter');
+
+  function openModal({ title, bodyHtml, footerHtml = '', wide = false, onOpen }) {
+    modalTitle.textContent = title;
+    modalBody.innerHTML = bodyHtml;
+    modalFooter.innerHTML = footerHtml;
+    modalDialog.classList.toggle('wide', Boolean(wide));
+    modalBackdrop.classList.remove('hidden');
+    if (onOpen) onOpen(modalBody, modalFooter);
+  }
+
+  function closeModal() {
+    modalBackdrop.classList.add('hidden');
+  }
+
+  document.getElementById('modalCloseBtn').addEventListener('click', closeModal);
+  modalBackdrop.addEventListener('click', e => {
+    if (e.target === modalBackdrop) closeModal();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !modalBackdrop.classList.contains('hidden')) closeModal();
+  });
+
+  // --------------------------------------------------------------------------
+  // Modal: Edit Ingredient Base Nutrition (kcal/100g, P, C, G)
+  // --------------------------------------------------------------------------
+  function openEditIngNutrModal(mealId, dishId, ingId) {
+    const ing = findIng(mealId, dishId, ingId);
+    if (!ing) return;
+    const baseU = getIngredientBaseUnit(ing);
+    const baseUnit = ing.unit === 'pza' ? 'por pieza' : `por cada 100 ${baseU}`;
+    const cupG = getCupGrams(ing);
+
+    openModal({
+      title: `Valores nutricionales: ${ing.name}`,
+      bodyHtml: `
+        <p style="margin-top:0;font-size:0.84rem;color:var(--text-muted);">
+          Ajusta el aporte nutricional <strong>${baseUnit}</strong> según la etiqueta de tu producto o tu nutriólogo.
+        </p>
+        <div class="form-grid">
+          <div class="form-field full">
+            <label>Nombre del ingrediente</label>
+            <input type="text" id="mIngName" value="${escHtml(ing.name)}" />
+          </div>
+          <div class="form-field">
+            <label>Calorías (${baseUnit})</label>
+            <input type="number" id="mIngKcal" min="0" step="any" value="${ing.kcal100}" />
+          </div>
+          <div class="form-field">
+            <label>Proteínas g (${baseUnit})</label>
+            <input type="number" id="mIngP" min="0" step="any" value="${ing.p100}" />
+          </div>
+          <div class="form-field">
+            <label>Carbohidratos g (${baseUnit})</label>
+            <input type="number" id="mIngC" min="0" step="any" value="${ing.c100}" />
+          </div>
+          <div class="form-field">
+            <label>Grasas g (${baseUnit})</label>
+            <input type="number" id="mIngG" min="0" step="any" value="${ing.g100}" />
+          </div>
+          <div class="form-field full">
+            <label>Equivalencia de 1 taza (${baseU}) — usado para taza, ½, ⅓ y ¼ taza</label>
+            <input type="number" id="mIngCupG" min="1" step="any" value="${cupG}" />
+          </div>
+          <div class="form-field full">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;color:var(--text);">
+              <input type="checkbox" id="mSaveToCatalog" checked />
+              Guardar también en el catálogo de alimentos para futuros usos
+            </label>
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn btn-soft" id="mOnlineSearch" style="margin-right:auto;">🌐 Buscar en línea</button>
+        <button class="btn btn-ghost" id="mCancel">Cancelar</button>
+        <button class="btn btn-primary" id="mSave">Guardar cambios</button>
+      `,
+      onOpen: (body, footer) => {
+        footer.querySelector('#mCancel').addEventListener('click', closeModal);
+        footer.querySelector('#mOnlineSearch').addEventListener('click', () => {
+          const q = body.querySelector('#mIngName').value.trim() || ing.name;
+          openOnlineFoodSearchModal({
+            title: `Buscar valores nutricionales: ${q}`,
+            initialQuery: q,
+            showQty: false,
+            onSelect: food => {
+              ing.name = food.displayName;
+              ing.kcal100 = food.kcal;
+              ing.p100 = food.p;
+              ing.c100 = food.c;
+              ing.g100 = food.g;
+              ing.unit = food.unit;
+              upsertCatalogItem({
+                name: food.displayName,
+                unit: food.unit,
+                kcal: food.kcal,
+                p: food.p,
+                c: food.c,
+                g: food.g,
+                category: food.sourceLabel
+              });
+              saveState();
+              renderMeals();
+              updateDashboard();
+              closeModal();
+              showToast(`Actualizado desde internet: ${food.displayName}`);
+            }
+          });
+        });
+        footer.querySelector('#mSave').addEventListener('click', () => {
+          const name = body.querySelector('#mIngName').value.trim() || ing.name;
+          const kcal = Math.max(0, Number(body.querySelector('#mIngKcal').value) || 0);
+          const p = Math.max(0, Number(body.querySelector('#mIngP').value) || 0);
+          const c = Math.max(0, Number(body.querySelector('#mIngC').value) || 0);
+          const g = Math.max(0, Number(body.querySelector('#mIngG').value) || 0);
+          const cupGrams = Math.max(1, Number(body.querySelector('#mIngCupG').value) || cupG);
+          const toCat = body.querySelector('#mSaveToCatalog').checked;
+
+          ing.name = name;
+          ing.kcal100 = kcal;
+          ing.p100 = p;
+          ing.c100 = c;
+          ing.g100 = g;
+          ing.cupGrams = cupGrams;
+
+          if (toCat) {
+            const savedCat = upsertCatalogItem({ name, unit: ing.unit === 'pza' ? 'pza' : baseU, kcal, p, c, g, category: 'Personalizados' });
+            savedCat.cupGrams = cupGrams;
+          }
+
+          saveState();
+          renderMeals();
+          updateDashboard();
+          closeModal();
+          showToast('Calorías del ingrediente actualizadas');
+        });
+      }
+    });
+  }
+
+  function openNewIngredientNutrModal(mealId, dishId, name, amount, unit) {
+    const baseUnit = unit === 'pza' ? 'por pieza' : `por cada 100 ${unit}`;
+    openModal({
+      title: `Nuevo alimento: ${name}`,
+      bodyHtml: `
+        <p style="margin-top:0;font-size:0.84rem;color:var(--text-muted);">
+          "${escHtml(name)}" no está todavía en el catálogo. Ingresa sus calorías y macros <strong>${baseUnit}</strong> para calcularlo automáticamente.
+        </p>
+        <div class="form-grid">
+          <div class="form-field">
+            <label>Calorías (${baseUnit})</label>
+            <input type="number" id="nKcal" min="0" step="any" value="100" />
+          </div>
+          <div class="form-field">
+            <label>Proteínas g (${baseUnit})</label>
+            <input type="number" id="nP" min="0" step="any" value="0" />
+          </div>
+          <div class="form-field">
+            <label>Carbohidratos g (${baseUnit})</label>
+            <input type="number" id="nC" min="0" step="any" value="0" />
+          </div>
+          <div class="form-field">
+            <label>Grasas g (${baseUnit})</label>
+            <input type="number" id="nG" min="0" step="any" value="0" />
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn btn-soft" id="nOnlineSearch" style="margin-right:auto;">🌐 Buscar calorías en línea</button>
+        <button class="btn btn-ghost" id="nCancel">Cancelar</button>
+        <button class="btn btn-primary" id="nSave">Agregar al platillo</button>
+      `,
+      onOpen: (body, footer) => {
+        footer.querySelector('#nCancel').addEventListener('click', closeModal);
+        footer.querySelector('#nOnlineSearch').addEventListener('click', () => {
+          openOnlineFoodSearchModal({
+            title: `Buscar en línea: ${name}`,
+            initialQuery: name,
+            showQty: true,
+            defaultQty: amount || 100,
+            defaultUnit: unit === 'ml' ? 'ml' : 'g',
+            onSelect: (food, qty) => {
+              const dish = findDish(mealId, dishId);
+              if (!dish) return;
+              const catItem = upsertCatalogItem({
+                name: food.displayName,
+                unit: food.unit,
+                kcal: food.kcal,
+                p: food.p,
+                c: food.c,
+                g: food.g,
+                category: food.sourceLabel
+              });
+              dish.ingredients.push({
+                id: uid('ing'),
+                catalogId: catItem.id,
+                name: food.displayName,
+                amount: qty,
+                unit: food.unit,
+                measure: food.brand ? food.brand : '',
+                kcal100: food.kcal,
+                p100: food.p,
+                c100: food.c,
+                g100: food.g
+              });
+              saveState();
+              renderMeals();
+              updateDashboard();
+              closeModal();
+              showToast(`Agregado desde internet: ${food.displayName}`);
+            }
+          });
+        });
+        footer.querySelector('#nSave').addEventListener('click', () => {
+          const dish = findDish(mealId, dishId);
+          if (!dish) return;
+          const kcal = Math.max(0, Number(body.querySelector('#nKcal').value) || 0);
+          const p = Math.max(0, Number(body.querySelector('#nP').value) || 0);
+          const c = Math.max(0, Number(body.querySelector('#nC').value) || 0);
+          const g = Math.max(0, Number(body.querySelector('#nG').value) || 0);
+
+          const catItem = upsertCatalogItem({ name, unit, kcal, p, c, g, category: 'Personalizados' });
+          dish.ingredients.push({
+            id: uid('ing'),
+            catalogId: catItem.id,
+            name,
+            amount,
+            unit,
+            measure: '',
+            kcal100: kcal,
+            p100: p,
+            c100: c,
+            g100: g
+          });
+          saveState();
+          renderMeals();
+          updateDashboard();
+          closeModal();
+          showToast(`Nuevo alimento agregado: ${name}`);
+        });
+      }
+    });
+  }
+
+  function upsertCatalogItem({ name, unit, kcal, p, c, g, category = 'Personalizados' }) {
+    const existing = findCatalogByName(name);
+    if (existing) {
+      existing.unit = unit;
+      existing.kcal = kcal;
+      existing.p = p;
+      existing.c = c;
+      existing.g = g;
+      refreshFoodDatalist();
+      return existing;
+    }
+    const item = { id: uid('food'), name, unit, kcal, p, c, g, category };
+    state.catalog.unshift(item);
+    refreshFoodDatalist();
+    return item;
+  }
+
+  // --------------------------------------------------------------------------
+  // Modal: Edit Dish Meta (Emoji, Note, Duplicate)
+  // --------------------------------------------------------------------------
+  function openEditDishMetaModal(mealId, dishId) {
+    const meal = findMeal(mealId);
+    const dish = findDish(mealId, dishId);
+    if (!meal || !dish) return;
+
+    openModal({
+      title: `Opciones de platillo`,
+      bodyHtml: `
+        <div class="form-grid">
+          <div class="form-field full">
+            <label>Nombre del platillo</label>
+            <input type="text" id="edName" value="${escHtml(dish.name)}" />
+          </div>
+          <div class="form-field full">
+            <label>Ícono</label>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;" id="emojiPicker">
+              ${EMOJI_CHOICES.map(
+                em => `<button type="button" class="btn btn-xs ${em === dish.icon ? 'btn-primary' : 'btn-ghost'}" data-em="${em}" style="font-size:1.1rem;">${em}</button>`
+              ).join('')}
+            </div>
+          </div>
+          <div class="form-field full">
+            <label>Nota o instrucción de preparación (opcional)</label>
+            <textarea id="edNote" rows="2" placeholder="Ej. Agregar canela en polvo al gusto">${escHtml(dish.note || '')}</textarea>
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn btn-soft" id="edSaveLibrary" style="margin-right:auto;" title="Guardar copia en Mis Platillos para reutilizarlo en otros menús">⭐ Guardar en Mis Platillos</button>
+        <button class="btn btn-soft" id="edDuplicate">📋 Duplicar</button>
+        <button class="btn btn-ghost" id="edCancel">Cancelar</button>
+        <button class="btn btn-primary" id="edSave">Guardar</button>
+      `,
+      onOpen: (body, footer) => {
+        let selectedEmoji = dish.icon || '🍽️';
+        body.querySelectorAll('#emojiPicker button').forEach(b => {
+          b.addEventListener('click', () => {
+            selectedEmoji = b.dataset.em;
+            body.querySelectorAll('#emojiPicker button').forEach(x => {
+              x.classList.toggle('btn-primary', x === b);
+              x.classList.toggle('btn-ghost', x !== b);
+            });
+          });
+        });
+
+        footer.querySelector('#edCancel').addEventListener('click', closeModal);
+        footer.querySelector('#edSaveLibrary').addEventListener('click', () => {
+          const savedName = body.querySelector('#edName').value.trim() || dish.name;
+          const savedNote = body.querySelector('#edNote').value.trim();
+          const newTemplate = {
+            id: uid('cdish'),
+            name: savedName,
+            icon: selectedEmoji,
+            category: meal.name || 'Comida',
+            note: savedNote,
+            ingredients: clone(dish.ingredients).map(i => ({ ...i, id: uid('ing') })),
+            createdAt: Date.now()
+          };
+          state.customDishes.unshift(newTemplate);
+          saveState();
+          updateCustomDishesBadge();
+          closeModal();
+          showToast(`Guardado en Mis Platillos: ${savedName}`);
+        });
+        footer.querySelector('#edDuplicate').addEventListener('click', () => {
+          const copy = clone(dish);
+          copy.id = uid('dish');
+          copy.name = dish.name + ' (copia)';
+          copy.ingredients.forEach(i => (i.id = uid('ing')));
+          const idx = meal.dishes.findIndex(d => d.id === dishId);
+          meal.dishes.splice(idx + 1, 0, copy);
+          saveState();
+          renderMeals();
+          updateDashboard();
+          closeModal();
+          showToast('Platillo duplicado');
+        });
+        footer.querySelector('#edSave').addEventListener('click', () => {
+          dish.name = body.querySelector('#edName').value.trim() || dish.name;
+          dish.icon = selectedEmoji;
+          dish.note = body.querySelector('#edNote').value.trim();
+          saveState();
+          renderMeals();
+          updateDashboard();
+          closeModal();
+          showToast('Platillo actualizado');
+        });
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Recipe Library (custom saved dishes FIRST + unique dishes from menus/PDFs)
+  // --------------------------------------------------------------------------
+  function getDishLibrary() {
+    const customItems = (state.customDishes || []).map(cd => ({
+      mealName: cd.category || 'Personalizado',
+      isCustom: true,
+      customId: cd.id,
+      dish: clone(cd)
+    }));
+
+    const seen = new Set(customItems.map(c => c.dish.name.trim().toLowerCase()));
+    const pdfItems = [];
+    const sources = [...state.menus, ...window.createDefaultMenus()];
+    sources.forEach(menu => {
+      menu.meals.forEach(meal => {
+        meal.dishes.forEach(dish => {
+          const key = dish.name.trim().toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            pdfItems.push({ mealName: meal.name, isCustom: false, customId: null, dish: clone(dish) });
+          }
+        });
+      });
+    });
+
+    pdfItems.sort((a, b) => a.dish.name.localeCompare(b.dish.name, 'es'));
+    return [...customItems, ...pdfItems];
+  }
+
+  function cloneDishFresh(srcDish) {
+    const copy = clone(srcDish);
+    copy.id = uid('dish');
+    copy.enabled = true;
+    copy.servings = 1;
+    copy.ingredients.forEach(i => (i.id = uid('ing')));
+    return copy;
+  }
+
+  // --------------------------------------------------------------------------
+  // Modal: Swap Dish OR Add Dish from Library / Custom
+  // --------------------------------------------------------------------------
+  function openSwapDishModal(mealId, dishId) {
+    const meal = findMeal(mealId);
+    const current = findDish(mealId, dishId);
+    if (!meal || !current) return;
+    const library = getDishLibrary();
+
+    openModal({
+      title: `Cambiar "${current.name}" por otro platillo`,
+      wide: true,
+      bodyHtml: `
+        <div class="form-field" style="margin-bottom:10px;">
+          <input type="text" id="swapSearch" placeholder="Buscar en tu recetario de los 5 menús..." />
+        </div>
+        <div class="swap-grid" id="swapGrid"></div>
+      `,
+      footerHtml: `<button class="btn btn-ghost" id="swClose">Cancelar</button>`,
+      onOpen: (body, footer) => {
+        footer.querySelector('#swClose').addEventListener('click', closeModal);
+        const grid = body.querySelector('#swapGrid');
+        const search = body.querySelector('#swapSearch');
+
+        function draw(q = '') {
+          const ql = q.trim().toLowerCase();
+          const filtered = library.filter(item =>
+            !ql || item.dish.name.toLowerCase().includes(ql) || item.mealName.toLowerCase().includes(ql)
+          );
+          grid.innerHTML = filtered
+            .map((item, idx) => {
+              const dt = calcDish(item.dish);
+              return `
+                <button type="button" class="swap-card" data-idx="${idx}">
+                  <div class="swap-card-title">${escHtml(item.dish.icon || '🍽️')} ${escHtml(item.dish.name)} ${item.isCustom ? '<span class="badge-custom">⭐ Mi platillo</span>' : ''}</div>
+                  <div class="swap-card-meta">
+                    <strong>${fmt(dt.kcal)} kcal</strong> · P ${fmt(dt.p)}g · C ${fmt(dt.c)}g · G ${fmt(dt.g)}g
+                  </div>
+                  <div class="swap-card-meta" style="margin-top:3px;">${item.dish.ingredients.length} ingredientes · ${escHtml(item.mealName)}</div>
+                </button>
+              `;
+            })
+            .join('');
+
+          grid.querySelectorAll('.swap-card').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const chosen = filtered[Number(btn.dataset.idx)];
+              const idxInMeal = meal.dishes.findIndex(d => d.id === dishId);
+              if (idxInMeal >= 0) {
+                meal.dishes[idxInMeal] = cloneDishFresh(chosen.dish);
+                saveState();
+                renderMeals();
+                updateDashboard();
+                closeModal();
+                showToast(`Platillo cambiado a: ${chosen.dish.name}`);
+              }
+            });
+          });
+        }
+
+        draw();
+        search.addEventListener('input', () => draw(search.value));
+        search.focus();
+      }
+    });
+  }
+
+  function openAddDishModal(mealId) {
+    const meal = findMeal(mealId);
+    if (!meal) return;
+    const library = getDishLibrary();
+
+    openModal({
+      title: `Agregar platillo a ${meal.name}`,
+      wide: true,
+      bodyHtml: `
+        <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-subtle);margin-bottom:16px;">
+          <strong style="display:block;margin-bottom:8px;font-size:0.88rem;">Crear platillo nuevo desde cero</strong>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input type="text" id="newDishName" placeholder="Ej. Licuado de proteína, Ensalada César..." style="flex:1;min-width:200px;padding:8px 11px;border-radius:9px;border:1px solid var(--border-strong);" />
+            <button type="button" class="btn btn-primary" id="btnCreateBlankDish">+ Crear platillo</button>
+          </div>
+        </div>
+
+        <strong style="display:block;margin-bottom:8px;font-size:0.88rem;">O elegir de Mis Platillos y recetario</strong>
+        <div class="form-field" style="margin-bottom:8px;">
+          <input type="text" id="libSearch" placeholder="Filtrar tus platillos creados o de los menús..." />
+        </div>
+        <div class="swap-grid" id="libGrid"></div>
+      `,
+      footerHtml: `
+        <button class="btn btn-soft" id="adOpenStudio" style="margin-right:auto;">🍽️ Abrir creador completo</button>
+        <button class="btn btn-ghost" id="adClose">Cerrar</button>
+      `,
+      onOpen: (body, footer) => {
+        footer.querySelector('#adClose').addEventListener('click', closeModal);
+        footer.querySelector('#adOpenStudio').addEventListener('click', () => {
+          closeModal();
+          setActiveView('dishes');
+        });
+
+        body.querySelector('#btnCreateBlankDish').addEventListener('click', () => {
+          const name = body.querySelector('#newDishName').value.trim();
+          if (!name) {
+            body.querySelector('#newDishName').focus();
+            return;
+          }
+          meal.dishes.push({
+            id: uid('dish'),
+            name,
+            icon: '🍽️',
+            enabled: true,
+            servings: 1,
+            note: '',
+            ingredients: []
+          });
+          saveState();
+          renderMeals();
+          updateDashboard();
+          closeModal();
+          showToast(`Platillo creado: ${name}`);
+        });
+
+        const grid = body.querySelector('#libGrid');
+        const search = body.querySelector('#libSearch');
+
+        function draw(q = '') {
+          const ql = q.trim().toLowerCase();
+          const filtered = library.filter(item =>
+            !ql || item.dish.name.toLowerCase().includes(ql) || item.mealName.toLowerCase().includes(ql)
+          );
+          grid.innerHTML = filtered
+            .map((item, idx) => {
+              const dt = calcDish(item.dish);
+              return `
+                <button type="button" class="swap-card" data-idx="${idx}">
+                  <div class="swap-card-title">${escHtml(item.dish.icon || '🍽️')} ${escHtml(item.dish.name)} ${item.isCustom ? '<span class="badge-custom">⭐ Mi platillo</span>' : ''}</div>
+                  <div class="swap-card-meta"><strong>${fmt(dt.kcal)} kcal</strong> · P ${fmt(dt.p)}g · C ${fmt(dt.c)}g · G ${fmt(dt.g)}g</div>
+                </button>
+              `;
+            })
+            .join('');
+
+          grid.querySelectorAll('.swap-card').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const chosen = filtered[Number(btn.dataset.idx)];
+              meal.dishes.push(cloneDishFresh(chosen.dish));
+              saveState();
+              renderMeals();
+              updateDashboard();
+              closeModal();
+              showToast(`Agregado: ${chosen.dish.name}`);
+            });
+          });
+        }
+
+        draw();
+        search.addEventListener('input', () => draw(search.value));
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Modal: Add / Edit Meal Section
+  // --------------------------------------------------------------------------
+  function openEditMealModal(mealId) {
+    const meal = mealId ? findMeal(mealId) : null;
+    openModal({
+      title: meal ? 'Editar tiempo de comida' : 'Nuevo tiempo de comida',
+      bodyHtml: `
+        <div class="form-grid">
+          <div class="form-field">
+            <label>Nombre</label>
+            <input type="text" id="mealNameIn" value="${escHtml(meal ? meal.name : '')}" placeholder="Ej. Colación, Pre-entreno" />
+          </div>
+          <div class="form-field">
+            <label>Horario (opcional)</label>
+            <input type="text" id="mealTimeIn" value="${escHtml(meal ? meal.time : '')}" placeholder="Ej. 05:00 PM" />
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn btn-ghost" id="mlCancel">Cancelar</button>
+        <button class="btn btn-primary" id="mlSave">${meal ? 'Guardar' : 'Agregar'}</button>
+      `,
+      onOpen: (body, footer) => {
+        footer.querySelector('#mlCancel').addEventListener('click', closeModal);
+        footer.querySelector('#mlSave').addEventListener('click', () => {
+          const name = body.querySelector('#mealNameIn').value.trim();
+          const time = body.querySelector('#mealTimeIn').value.trim();
+          if (!name) return;
+          if (meal) {
+            meal.name = name;
+            meal.time = time;
+          } else {
+            getActiveMenu().meals.push({ id: uid('meal'), name, time, dishes: [] });
+          }
+          saveState();
+          renderMeals();
+          updateDashboard();
+          closeModal();
+          showToast(meal ? 'Horario actualizado' : 'Tiempo de comida agregado');
+        });
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Modal: New / Rename Menu
+  // --------------------------------------------------------------------------
+  function openNewMenuModal() {
+    openModal({
+      title: 'Crear nuevo menú',
+      bodyHtml: `
+        <div class="form-grid">
+          <div class="form-field full">
+            <label>Nombre completo del menú</label>
+            <input type="text" id="nmTitle" placeholder="Ej. Menú 6" />
+          </div>
+          <div class="form-field">
+            <label>Nombre corto (pestaña)</label>
+            <input type="text" id="nmShort" placeholder="Ej. Menú 6" />
+          </div>
+          <div class="form-field">
+            <label>Base inicial</label>
+            <select id="nmBase">
+              <option value="empty">Vacío (con 5 tiempos de comida)</option>
+              ${state.menus.map(m => `<option value="${m.id}">Copiar de: ${escHtml(m.title)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn btn-ghost" id="nmCancel">Cancelar</button>
+        <button class="btn btn-primary" id="nmCreate">Crear menú</button>
+      `,
+      onOpen: (body, footer) => {
+        footer.querySelector('#nmCancel').addEventListener('click', closeModal);
+        footer.querySelector('#nmCreate').addEventListener('click', () => {
+          const title = body.querySelector('#nmTitle').value.trim();
+          if (!title) return;
+          const shortTitle = body.querySelector('#nmShort').value.trim() || title.slice(0, 14);
+          const baseId = body.querySelector('#nmBase').value;
+
+          let meals;
+          if (baseId === 'empty') {
+            meals = [
+              { id: uid('meal'), name: 'Al Despertar', time: '08:00 AM', dishes: [] },
+              { id: uid('meal'), name: 'Desayuno', time: '10:00 AM', dishes: [] },
+              { id: uid('meal'), name: 'Comida', time: '03:00 PM', dishes: [] },
+              { id: uid('meal'), name: 'Merienda', time: '07:00 PM', dishes: [] },
+              { id: uid('meal'), name: 'Cena', time: '10:00 PM', dishes: [] }
+            ];
+          } else {
+            const src = state.menus.find(m => m.id === baseId);
+            meals = clone(src.meals);
+            meals.forEach(ml => {
+              ml.id = uid('meal');
+              ml.dishes.forEach(d => {
+                d.id = uid('dish');
+                d.ingredients.forEach(i => (i.id = uid('ing')));
+              });
+            });
+          }
+
+          const newMenu = { id: uid('menu'), title, shortTitle, sourcePdf: '', meals };
+          state.menus.push(newMenu);
+          state.activeMenuId = newMenu.id;
+          saveState();
+          renderAll();
+          closeModal();
+          showToast(`Menú creado: ${title}`);
+        });
+      }
+    });
+  }
+
+  function openRenameMenuModal() {
+    const menu = getActiveMenu();
+    openModal({
+      title: 'Renombrar menú',
+      bodyHtml: `
+        <div class="form-grid">
+          <div class="form-field full">
+            <label>Nombre completo</label>
+            <input type="text" id="rnTitle" value="${escHtml(menu.title)}" />
+          </div>
+          <div class="form-field full">
+            <label>Etiqueta corta de la pestaña</label>
+            <input type="text" id="rnShort" value="${escHtml(menu.shortTitle)}" />
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn btn-ghost" id="rnCancel">Cancelar</button>
+        <button class="btn btn-primary" id="rnSave">Guardar</button>
+      `,
+      onOpen: (body, footer) => {
+        footer.querySelector('#rnCancel').addEventListener('click', closeModal);
+        footer.querySelector('#rnSave').addEventListener('click', () => {
+          menu.title = body.querySelector('#rnTitle').value.trim() || menu.title;
+          menu.shortTitle = body.querySelector('#rnShort').value.trim() || menu.shortTitle;
+          saveState();
+          renderDayTabs();
+          updateDashboard();
+          closeModal();
+          showToast('Nombre actualizado');
+        });
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Modal: Comparativa de Días
+  // --------------------------------------------------------------------------
+  function openCompareModal() {
+    const rows = state.menus.map(m => ({ menu: m, totals: calcMenu(m) }));
+    const maxKcal = Math.max(...rows.map(r => r.totals.kcal), state.kcalGoal, 1);
+    const avgKcal = rows.reduce((s, r) => s + r.totals.kcal, 0) / (rows.length || 1);
+    const avgP = rows.reduce((s, r) => s + r.totals.p, 0) / (rows.length || 1);
+    const avgC = rows.reduce((s, r) => s + r.totals.c, 0) / (rows.length || 1);
+    const avgG = rows.reduce((s, r) => s + r.totals.g, 0) / (rows.length || 1);
+
+    openModal({
+      title: 'Comparativa nutricional entre menús',
+      wide: true,
+      bodyHtml: `
+        <div class="compare-bars">
+          ${rows
+            .map(r => {
+              const pct = Math.min(100, (r.totals.kcal / maxKcal) * 100);
+              return `
+                <div class="compare-row">
+                  <strong>${escHtml(r.menu.shortTitle)}</strong>
+                  <div class="compare-track">
+                    <div class="compare-fill" style="width:${pct.toFixed(1)}%">${fmt(r.totals.kcal)} kcal</div>
+                  </div>
+                  <span style="text-align:right;font-weight:700;color:var(--text-muted);">${Math.round((r.totals.kcal / getEffectiveGoal(r.menu)) * 100)}% meta</span>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th>Menú</th>
+              <th>Calorías</th>
+              <th style="color:var(--p-color);">Proteínas</th>
+              <th style="color:var(--c-color);">Carbos</th>
+              <th style="color:var(--g-color);">Grasas</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows
+              .map(
+                r => `
+              <tr>
+                <td><strong>${escHtml(r.menu.title)}</strong></td>
+                <td><strong>${fmt(r.totals.kcal)} kcal</strong></td>
+                <td>${fmt(r.totals.p, 1)} g</td>
+                <td>${fmt(r.totals.c, 1)} g</td>
+                <td>${fmt(r.totals.g, 1)} g</td>
+              </tr>`
+              )
+              .join('')}
+            <tr style="background:var(--primary-soft);font-weight:800;">
+              <td>Promedio diario</td>
+              <td>${fmt(avgKcal)} kcal</td>
+              <td>${fmt(avgP, 1)} g</td>
+              <td>${fmt(avgC, 1)} g</td>
+              <td>${fmt(avgG, 1)} g</td>
+            </tr>
+          </tbody>
+        </table>
+      `,
+      footerHtml: `<button class="btn btn-primary" id="cmpOk">Cerrar</button>`,
+      onOpen: (_, footer) => {
+        footer.querySelector('#cmpOk').addEventListener('click', closeModal);
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Modal: Catálogo de Alimentos
+  // --------------------------------------------------------------------------
+  function openCatalogModal() {
+    openModal({
+      title: `Catálogo de alimentos (${state.catalog.length})`,
+      wide: true,
+      bodyHtml: `
+        <div style="padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-subtle);margin-bottom:14px;">
+          <strong style="display:block;margin-bottom:8px;font-size:0.86rem;">Agregar nuevo alimento al catálogo</strong>
+          <div class="form-grid">
+            <div class="form-field">
+              <label>Nombre</label>
+              <input type="text" id="catNewName" placeholder="Ej. Yogurt griego Oikos" />
+            </div>
+            <div class="form-field">
+              <label>Unidad base</label>
+              <select id="catNewUnit">
+                <option value="g">por 100 g</option>
+                <option value="ml">por 100 ml</option>
+                <option value="pza">por 1 pieza</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Calorías (kcal)</label>
+              <input type="number" id="catNewKcal" min="0" step="any" placeholder="Ej. 85" />
+            </div>
+            <div class="form-field">
+              <label>P / C / G (gramos)</label>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                <input type="number" id="catNewP" min="0" step="any" placeholder="P" />
+                <input type="number" id="catNewC" min="0" step="any" placeholder="C" />
+                <input type="number" id="catNewG" min="0" step="any" placeholder="G" />
+              </div>
+            </div>
+          </div>
+          <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-soft btn-sm" id="btnCatalogOnline">🌐 Buscar e importar desde internet</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnAddCatalogFood">+ Guardar en catálogo</button>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <input type="text" id="catSearch" placeholder="Buscar alimento en el catálogo..." />
+        </div>
+        <div class="catalog-list" id="catList"></div>
+        <div class="ref-box" style="margin-top:12px;">
+          <strong>Referencias nutricionales utilizadas:</strong>
+          <a class="ref-link" href="https://mx.openfoodfacts.org/" target="_blank" rel="noopener noreferrer">Open Food Facts México ↗</a> ·
+          <a class="ref-link" href="https://fdc.nal.usda.gov/" target="_blank" rel="noopener noreferrer">USDA FoodData Central ↗</a> ·
+          <span>SMAE (Sistema Mexicano de Alimentos Equivalentes)</span>
+        </div>
+      `,
+      footerHtml: `<button class="btn btn-ghost" id="catClose">Cerrar</button>`,
+      onOpen: (body, footer) => {
+        footer.querySelector('#catClose').addEventListener('click', closeModal);
+        const list = body.querySelector('#catList');
+        const search = body.querySelector('#catSearch');
+
+        function draw(q = '') {
+          const ql = q.trim().toLowerCase();
+          const items = state.catalog.filter(f => !ql || f.name.toLowerCase().includes(ql) || (f.category || '').toLowerCase().includes(ql));
+          list.innerHTML = items
+            .map(f => {
+              const per = f.unit === 'pza' ? 'pza' : '100' + f.unit;
+              return `
+                <div class="catalog-item">
+                  <div class="catalog-item-main">
+                    <strong>${escHtml(f.name)}</strong>
+                    <small>${escHtml(f.category || 'General')} · <b>${fmt(f.kcal)} kcal/${per}</b> · P ${f.p}g · C ${f.c}g · G ${f.g}g</small>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-xs" data-apply-food="${f.id}" title="Aplicar estos valores a todos los menús">Sincronizar</button>
+                </div>
+              `;
+            })
+            .join('');
+
+          list.querySelectorAll('[data-apply-food]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const food = state.catalog.find(f => f.id === btn.dataset.applyFood);
+              if (!food) return;
+              let count = 0;
+              state.menus.forEach(m =>
+                m.meals.forEach(ml =>
+                  ml.dishes.forEach(d =>
+                    d.ingredients.forEach(i => {
+                      if (i.name.trim().toLowerCase() === food.name.trim().toLowerCase()) {
+                        i.kcal100 = food.kcal;
+                        i.p100 = food.p;
+                        i.c100 = food.c;
+                        i.g100 = food.g;
+                        count++;
+                      }
+                    })
+                  )
+                )
+              );
+              saveState();
+              renderAll();
+              showToast(`Sincronizado en ${count} ingrediente(s)`);
+            });
+          });
+        }
+
+        body.querySelector('#btnCatalogOnline').addEventListener('click', () => {
+          const initialQuery = body.querySelector('#catNewName').value.trim() || search.value.trim();
+          openOnlineFoodSearchModal({
+            title: 'Buscar alimentos en internet (Open Food Facts / USDA)',
+            initialQuery,
+            showQty: false,
+            onSelect: food => {
+              upsertCatalogItem({
+                name: food.displayName,
+                unit: food.unit,
+                kcal: food.kcal,
+                p: food.p,
+                c: food.c,
+                g: food.g,
+                category: food.sourceLabel
+              });
+              saveState();
+              showToast(`Importado al catálogo: ${food.displayName}`);
+              openCatalogModal();
+            }
+          });
+        });
+
+        body.querySelector('#btnAddCatalogFood').addEventListener('click', () => {
+          const name = body.querySelector('#catNewName').value.trim();
+          const unit = body.querySelector('#catNewUnit').value;
+          const kcal = Math.max(0, Number(body.querySelector('#catNewKcal').value) || 0);
+          const p = Math.max(0, Number(body.querySelector('#catNewP').value) || 0);
+          const c = Math.max(0, Number(body.querySelector('#catNewC').value) || 0);
+          const g = Math.max(0, Number(body.querySelector('#catNewG').value) || 0);
+          if (!name) return;
+          upsertCatalogItem({ name, unit, kcal, p, c, g, category: 'Personalizados' });
+          saveState();
+          body.querySelector('#catNewName').value = '';
+          body.querySelector('#catNewKcal').value = '';
+          body.querySelector('#catNewP').value = '';
+          body.querySelector('#catNewC').value = '';
+          body.querySelector('#catNewG').value = '';
+          draw(search.value);
+          showToast(`Guardado en catálogo: ${name}`);
+        });
+
+        search.addEventListener('input', () => draw(search.value));
+        draw();
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Modal: Lista del Súper
+  // --------------------------------------------------------------------------
+  function openShoppingListModal() {
+    const selectedIds = new Set(state.menus.map(m => m.id));
+
+    openModal({
+      title: 'Lista del Súper (ingredientes acumulados)',
+      wide: true,
+      bodyHtml: `
+        <p style="margin-top:0;font-size:0.84rem;color:var(--text-muted);">
+          Selecciona los días que deseas preparar y se sumarán automáticamente las cantidades de cada ingrediente activo.
+        </p>
+        <div class="shop-days-checks" id="shopDays"></div>
+        <div class="shop-list" id="shopList"></div>
+      `,
+      footerHtml: `
+        <button class="btn btn-soft" id="btnCopyShop">📋 Copiar lista</button>
+        <button class="btn btn-primary" id="shopClose">Cerrar</button>
+      `,
+      onOpen: (body, footer) => {
+        footer.querySelector('#shopClose').addEventListener('click', closeModal);
+        const daysWrap = body.querySelector('#shopDays');
+        const listWrap = body.querySelector('#shopList');
+
+        let latestSummary = [];
+
+        function drawList() {
+          const totals = new Map();
+          state.menus.forEach(menu => {
+            if (!selectedIds.has(menu.id)) return;
+            menu.meals.forEach(meal =>
+              meal.dishes.forEach(dish => {
+                if (!dish.enabled) return;
+                const mult = Number(dish.servings) || 1;
+                dish.ingredients.forEach(ing => {
+                  if (ing.name.trim().toLowerCase() === 'agua') return;
+                  let normUnit = ing.unit;
+                  let normAmount = (Number(ing.amount) || 0) * mult;
+                  if (isCupUnit(ing.unit)) {
+                    normUnit = getIngredientBaseUnit(ing);
+                    normAmount = normAmount * CUP_UNIT_FACTORS[ing.unit] * getCupGrams(ing);
+                  }
+                  const key = `${ing.name.trim().toLowerCase()}__${normUnit}`;
+                  const curr = totals.get(key) || { name: ing.name.trim(), unit: normUnit, amount: 0 };
+                  curr.amount += normAmount;
+                  totals.set(key, curr);
+                });
+              })
+            );
+          });
+
+          latestSummary = Array.from(totals.values()).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+          listWrap.innerHTML = latestSummary.length
+            ? latestSummary
+                .map(
+                  it => `
+                <div class="shop-item">
+                  <span>${escHtml(it.name)}</span>
+                  <strong>${Number(it.amount.toFixed(1))} ${escHtml(it.unit)}</strong>
+                </div>`
+                )
+                .join('')
+            : `<div class="empty-state" style="grid-column:1/-1;">Selecciona al menos un menú.</div>`;
+        }
+
+        daysWrap.innerHTML = state.menus
+          .map(
+            m => `
+            <label class="shop-day-chip">
+              <input type="checkbox" value="${m.id}" checked />
+              <span>${escHtml(m.shortTitle)}</span>
+            </label>`
+          )
+          .join('');
+
+        daysWrap.querySelectorAll('input[type="checkbox"]').forEach(chk => {
+          chk.addEventListener('change', () => {
+            if (chk.checked) selectedIds.add(chk.value);
+            else selectedIds.delete(chk.value);
+            drawList();
+          });
+        });
+
+        footer.querySelector('#btnCopyShop').addEventListener('click', () => {
+          const txt = latestSummary.map(i => `• ${i.name}: ${Number(i.amount.toFixed(1))} ${i.unit}`).join('\n');
+          navigator.clipboard?.writeText(txt).then(
+            () => showToast('Lista copiada al portapapeles'),
+            () => showToast('No se pudo copiar automáticamente')
+          );
+        });
+
+        drawList();
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Modal: Export / Import JSON
+  // --------------------------------------------------------------------------
+  function openExportImportModal() {
+    openModal({
+      title: 'Respaldo de menús (Exportar / Importar JSON)',
+      bodyHtml: `
+        <p style="margin-top:0;font-size:0.85rem;color:var(--text-muted);">
+          Tus cambios se guardan automáticamente en este navegador. También puedes descargar un respaldo JSON o cargar uno guardado.
+        </p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+          <button type="button" class="btn btn-primary" id="btnDownloadJson">⬇️ Descargar respaldo (.json)</button>
+          <label class="btn btn-ghost" style="cursor:pointer;">
+            ⬆️ Importar archivo (.json)
+            <input type="file" id="importJsonFile" accept=".json,application/json" style="display:none;" />
+          </label>
+        </div>
+      `,
+      footerHtml: `<button class="btn btn-ghost" id="eiClose">Cerrar</button>`,
+      onOpen: (body, footer) => {
+        footer.querySelector('#eiClose').addEventListener('click', closeModal);
+        body.querySelector('#btnDownloadJson').addEventListener('click', () => {
+          const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `plan-nutricional-respaldo.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast('Respaldo descargado');
+        });
+        body.querySelector('#importJsonFile').addEventListener('change', e => {
+          const file = e.target.files[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            try {
+              const parsed = JSON.parse(reader.result);
+              if (!parsed || !Array.isArray(parsed.menus) || parsed.menus.length === 0) {
+                throw new Error('Formato inválido');
+              }
+              state = parsed;
+              saveState();
+              renderAll();
+              closeModal();
+              showToast('Menús importados correctamente');
+            } catch (err) {
+              alert('El archivo no tiene un formato JSON válido de menús.');
+            }
+          };
+          reader.readAsText(file);
+        });
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Modal: Reset to Original PDFs
+  // --------------------------------------------------------------------------
+  function openResetModal() {
+    const active = getActiveMenu();
+    openModal({
+      title: 'Restaurar menús originales de los PDFs',
+      bodyHtml: `
+        <p style="margin-top:0;font-size:0.86rem;color:var(--text-muted);">
+          Elige si deseas restaurar únicamente el menú actual o restablecer todos los menús y el catálogo al estado original extraído de tus 5 PDFs.
+        </p>
+      `,
+      footerHtml: `
+        <button class="btn btn-ghost" id="rsCancel">Cancelar</button>
+        <button class="btn btn-soft" id="rsOne">Restaurar solo "${escHtml(active.shortTitle)}"</button>
+        <button class="btn btn-outline-danger" id="rsAll">Restaurar TODOS los menús</button>
+      `,
+      onOpen: (_, footer) => {
+        footer.querySelector('#rsCancel').addEventListener('click', closeModal);
+        footer.querySelector('#rsOne').addEventListener('click', () => {
+          const defaults = window.createDefaultMenus();
+          const match = defaults.find(m => m.id === active.id);
+          if (!match) {
+            alert('Este menú fue creado manualmente y no tiene PDF original.');
+            return;
+          }
+          const idx = state.menus.findIndex(m => m.id === active.id);
+          state.menus[idx] = match;
+          saveState();
+          renderAll();
+          closeModal();
+          showToast(`Menú restaurado: ${match.title}`);
+        });
+        footer.querySelector('#rsAll').addEventListener('click', () => {
+          const defaults = window.createDefaultMenus();
+          const preservedCustomDishes = state.customDishes || [];
+          state = {
+            menus: defaults,
+            catalog: clone(window.FOOD_CATALOG),
+            customDishes: preservedCustomDishes,
+            activeMenuId: defaults[0].id,
+            kcalGoal: 2300
+          };
+          saveState();
+          renderAll();
+          closeModal();
+          showToast('Los 5 menús fueron restaurados (tus platillos creados se conservaron)');
+        });
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Global Static Controls
+  // --------------------------------------------------------------------------
+  function openGoalsModal() {
+    const activeMenu = getActiveMenu();
+    const mg = state.macroGoals || { pPct: 25, cPct: 45, gPct: 30 };
+    const hasCustom = Number(activeMenu.customGoal) > 0;
+    const kcalPresets = [1500, 1800, 2000, 2200, 2300, 2500, 2800];
+    const macroPresets = [
+      { label: 'Balanceada (25 / 45 / 30)', p: 25, c: 45, g: 30 },
+      { label: 'Alta proteína (30 / 40 / 30)', p: 30, c: 40, g: 30 },
+      { label: 'Bajar grasa y mantener músculo (35 / 35 / 30)', p: 35, c: 35, g: 30 },
+      { label: 'Deportista (25 / 50 / 25)', p: 25, c: 50, g: 25 },
+      { label: 'Baja en carbos (30 / 25 / 45)', p: 30, c: 25, g: 45 }
+    ];
+
+    openModal({
+      title: '🎯 Configurar metas de calorías y macronutrientes',
+      wide: true,
+      bodyHtml: `
+        <div class="goals-section">
+          <div class="goals-section-title">
+            <span>1. Meta diaria de calorías</span>
+          </div>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="gGlobalKcal">Meta general para todos los menús (kcal)</label>
+              <input type="number" id="gGlobalKcal" min="800" max="6000" step="50" value="${state.kcalGoal || 2300}" />
+            </div>
+            <div class="form-field">
+              <label style="display:flex;align-items:center;gap:7px;cursor:pointer;color:var(--text);">
+                <input type="checkbox" id="gCustomMenuChk" ${hasCustom ? 'checked' : ''} />
+                Meta distinta solo para <strong>${escHtml(activeMenu.shortTitle)}</strong>
+              </label>
+              <input
+                type="number"
+                id="gCustomMenuKcal"
+                min="800"
+                max="6000"
+                step="50"
+                value="${hasCustom ? activeMenu.customGoal : state.kcalGoal || 2300}"
+                ${hasCustom ? '' : 'disabled'}
+              />
+            </div>
+          </div>
+          <div class="goal-presets" id="gKcalPresets">
+            ${kcalPresets
+              .map(v => `<button type="button" class="source-pill ${Number(state.kcalGoal) === v ? 'active' : ''}" data-kp="${v}">${v.toLocaleString('es-MX')} kcal</button>`)
+              .join('')}
+          </div>
+        </div>
+
+        <div class="goals-section">
+          <div class="goals-section-title">
+            <span>2. Distribución de macronutrientes (%)</span>
+            <span class="macro-sum-badge" id="gMacroSumBadge">Suma: ${mg.pPct + mg.cPct + mg.gPct}%</span>
+          </div>
+          <div class="goal-presets" id="gMacroPresets">
+            ${macroPresets
+              .map((mp, idx) => `<button type="button" class="source-pill" data-mp="${idx}">${mp.label}</button>`)
+              .join('')}
+          </div>
+          <div class="macro-goal-grid">
+            <div class="macro-goal-card">
+              <label for="gPPct" style="color:var(--p-color);">Proteínas (%)</label>
+              <input type="number" id="gPPct" min="0" max="100" step="1" value="${mg.pPct}" />
+              <div class="macro-goal-grams" id="gPGramsPreview">0 g / día</div>
+            </div>
+            <div class="macro-goal-card">
+              <label for="gCPct" style="color:var(--c-color);">Carbohidratos (%)</label>
+              <input type="number" id="gCPct" min="0" max="100" step="1" value="${mg.cPct}" />
+              <div class="macro-goal-grams" id="gCGramsPreview">0 g / día</div>
+            </div>
+            <div class="macro-goal-card">
+              <label for="gGPct" style="color:var(--g-color);">Grasas (%)</label>
+              <input type="number" id="gGPct" min="0" max="100" step="1" value="${mg.gPct}" />
+              <div class="macro-goal-grams" id="gGGramsPreview">0 g / día</div>
+            </div>
+          </div>
+        </div>
+
+        <details class="calc-details">
+          <summary>🧮 ¿No sabes cuántas calorías elegir? Abrir calculadora estimada (Mifflin-St Jeor) ▾</summary>
+          <div class="form-grid" style="margin-top:12px;">
+            <div class="form-field">
+              <label for="cSex">Sexo</label>
+              <select id="cSex">
+                <option value="m">Masculino</option>
+                <option value="f">Femenino</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="cAge">Edad (años)</label>
+              <input type="number" id="cAge" min="14" max="95" value="30" />
+            </div>
+            <div class="form-field">
+              <label for="cWeight">Peso (kg)</label>
+              <input type="number" id="cWeight" min="35" max="220" step="0.5" value="75" />
+            </div>
+            <div class="form-field">
+              <label for="cHeight">Estatura (cm)</label>
+              <input type="number" id="cHeight" min="120" max="220" value="172" />
+            </div>
+            <div class="form-field">
+              <label for="cActivity">Nivel de actividad</label>
+              <select id="cActivity">
+                <option value="1.2">Sedentario (oficina / poco ejercicio)</option>
+                <option value="1.375">Ligero (1–3 días/sem)</option>
+                <option value="1.55" selected>Moderado (3–5 días/sem)</option>
+                <option value="1.725">Activo (6–7 días/sem)</option>
+                <option value="1.9">Muy intenso (atleta / físico diario)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="cObjective">Objetivo</label>
+              <select id="cObjective">
+                <option value="cut_strong">Bajar de peso (−500 kcal)</option>
+                <option value="recomp">Bajar grasa y mantener músculo (−350 kcal · alta proteína)</option>
+                <option value="cut_mild">Déficit suave (−300 kcal)</option>
+                <option value="maintain" selected>Mantenimiento (0 kcal)</option>
+                <option value="bulk">Subir masa muscular (+300 kcal)</option>
+              </select>
+            </div>
+          </div>
+          <div class="calc-result-box">
+            <div id="cResultText">Estimado diario: <strong>— kcal</strong></div>
+            <button type="button" class="btn btn-primary btn-sm" id="btnApplyCalcGoal">Usar esta meta</button>
+          </div>
+        </details>
+      `,
+      footerHtml: `
+        <button class="btn btn-ghost" id="gCancel">Cancelar</button>
+        <button class="btn btn-primary" id="gSave">💾 Guardar metas</button>
+      `,
+      onOpen: (body, footer) => {
+        const globalIn = body.querySelector('#gGlobalKcal');
+        const customChk = body.querySelector('#gCustomMenuChk');
+        const customIn = body.querySelector('#gCustomMenuKcal');
+        const pIn = body.querySelector('#gPPct');
+        const cIn = body.querySelector('#gCPct');
+        const gIn = body.querySelector('#gGPct');
+        const sumBadge = body.querySelector('#gMacroSumBadge');
+
+        function activePreviewKcal() {
+          return customChk.checked
+            ? Math.max(500, Number(customIn.value) || 2300)
+            : Math.max(500, Number(globalIn.value) || 2300);
+        }
+
+        function refreshMacroPreviews() {
+          const kcal = activePreviewKcal();
+          const p = Math.max(0, Number(pIn.value) || 0);
+          const c = Math.max(0, Number(cIn.value) || 0);
+          const g = Math.max(0, Number(gIn.value) || 0);
+          const sum = Math.round(p + c + g);
+          sumBadge.textContent = `Suma: ${sum}%${sum === 100 ? ' ✓' : ' (debe sumar 100%)'}`;
+          sumBadge.classList.toggle('invalid', sum !== 100);
+
+          body.querySelector('#gPGramsPreview').textContent = `${fmt((kcal * p) / 100 / 4)} g / día`;
+          body.querySelector('#gCGramsPreview').textContent = `${fmt((kcal * c) / 100 / 4)} g / día`;
+          body.querySelector('#gGGramsPreview').textContent = `${fmt((kcal * g) / 100 / 9)} g / día`;
+
+          body.querySelectorAll('#gKcalPresets button').forEach(b => {
+            b.classList.toggle('active', Number(b.dataset.kp) === Number(globalIn.value));
+          });
+        }
+
+        const objectiveProfiles = {
+          cut_strong: { adj: -500, macros: null, note: '' },
+          recomp: { adj: -350, macros: { p: 35, c: 35, g: 30 }, note: ' · Macros sugeridos: 35% P / 35% C / 30% G' },
+          cut_mild: { adj: -300, macros: null, note: '' },
+          maintain: { adj: 0, macros: null, note: '' },
+          bulk: { adj: 300, macros: { p: 25, c: 50, g: 25 }, note: ' · Macros sugeridos: 25% P / 50% C / 25% G' }
+        };
+
+        function refreshCalc() {
+          const sex = body.querySelector('#cSex').value;
+          const age = Number(body.querySelector('#cAge').value) || 30;
+          const w = Number(body.querySelector('#cWeight').value) || 75;
+          const h = Number(body.querySelector('#cHeight').value) || 172;
+          const act = Number(body.querySelector('#cActivity').value) || 1.55;
+          const objKey = body.querySelector('#cObjective').value;
+          const profile = objectiveProfiles[objKey] || objectiveProfiles.maintain;
+          const bmr = 10 * w + 6.25 * h - 5 * age + (sex === 'm' ? 5 : -161);
+          const tdee = Math.round(bmr * act);
+          const recommended = Math.max(1200, Math.round((tdee + profile.adj) / 10) * 10);
+          body.querySelector('#cResultText').innerHTML = `Mantenimiento: <strong>${tdee.toLocaleString('es-MX')} kcal</strong> · Meta sugerida: <strong style="color:var(--primary-text);">${recommended.toLocaleString('es-MX')} kcal/día</strong><span style="color:var(--text-muted);font-size:0.78rem;">${profile.note}</span>`;
+          const applyBtn = body.querySelector('#btnApplyCalcGoal');
+          applyBtn.dataset.rec = recommended;
+          applyBtn.dataset.obj = objKey;
+        }
+
+        customChk.addEventListener('change', () => {
+          customIn.disabled = !customChk.checked;
+          if (customChk.checked && !customIn.value) customIn.value = globalIn.value;
+          refreshMacroPreviews();
+        });
+
+        [globalIn, customIn, pIn, cIn, gIn].forEach(el => el.addEventListener('input', refreshMacroPreviews));
+
+        body.querySelectorAll('#gKcalPresets button').forEach(btn => {
+          btn.addEventListener('click', () => {
+            globalIn.value = btn.dataset.kp;
+            refreshMacroPreviews();
+          });
+        });
+
+        body.querySelectorAll('#gMacroPresets button').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const mp = macroPresets[Number(btn.dataset.mp)];
+            pIn.value = mp.p;
+            cIn.value = mp.c;
+            gIn.value = mp.g;
+            refreshMacroPreviews();
+          });
+        });
+
+        ['#cSex', '#cAge', '#cWeight', '#cHeight', '#cActivity', '#cObjective'].forEach(sel => {
+          body.querySelector(sel).addEventListener('input', refreshCalc);
+          body.querySelector(sel).addEventListener('change', refreshCalc);
+        });
+
+        body.querySelector('#btnApplyCalcGoal').addEventListener('click', e => {
+          const rec = Number(e.currentTarget.dataset.rec) || 2200;
+          const objKey = e.currentTarget.dataset.obj;
+          const profile = objectiveProfiles[objKey];
+          if (customChk.checked) {
+            customIn.value = rec;
+          } else {
+            globalIn.value = rec;
+          }
+          if (profile && profile.macros) {
+            pIn.value = profile.macros.p;
+            cIn.value = profile.macros.c;
+            gIn.value = profile.macros.g;
+          }
+          refreshMacroPreviews();
+          const extra = profile && profile.macros ? ` y macros ${profile.macros.p}/${profile.macros.c}/${profile.macros.g}` : '';
+          showToast(`Meta sugerida aplicada: ${rec.toLocaleString('es-MX')} kcal${extra}`);
+        });
+
+        refreshMacroPreviews();
+        refreshCalc();
+
+        footer.querySelector('#gCancel').addEventListener('click', closeModal);
+        footer.querySelector('#gSave').addEventListener('click', () => {
+          const newGlobal = Math.max(800, Number(globalIn.value) || 2300);
+          const p = Math.max(0, Number(pIn.value) || 0);
+          const c = Math.max(0, Number(cIn.value) || 0);
+          const g = Math.max(0, Number(gIn.value) || 0);
+          if (Math.round(p + c + g) !== 100) {
+            showToast('Los porcentajes de proteínas, carbos y grasas deben sumar 100%');
+            return;
+          }
+
+          state.kcalGoal = newGlobal;
+          state.macroGoals = { pPct: p, cPct: c, gPct: g };
+          if (customChk.checked) {
+            activeMenu.customGoal = Math.max(800, Number(customIn.value) || newGlobal);
+          } else {
+            delete activeMenu.customGoal;
+          }
+
+          saveState();
+          updateDashboard();
+          closeModal();
+          showToast(`Metas guardadas (${getEffectiveGoal(activeMenu).toLocaleString('es-MX')} kcal)`);
+        });
+      }
+    });
+  }
+
+  document.getElementById('btnGoals').addEventListener('click', openGoalsModal);
+  document.getElementById('btnGoalBoxConfig').addEventListener('click', openGoalsModal);
+
+  document.getElementById('kcalGoalInput').addEventListener('input', e => {
+    const val = Number(e.target.value);
+    if (val > 0) {
+      const menu = getActiveMenu();
+      if (Number(menu.customGoal) > 0) {
+        menu.customGoal = val;
+      } else {
+        state.kcalGoal = val;
+      }
+      saveState();
+      updateDashboard();
+    }
+  });
+
+  const filterInput = document.getElementById('dishFilterInput');
+  const btnClearFilter = document.getElementById('btnClearFilter');
+
+  filterInput.addEventListener('input', () => {
+    filterText = filterInput.value;
+    btnClearFilter.classList.toggle('hidden', !filterText);
+    renderMeals();
+  });
+
+  btnClearFilter.addEventListener('click', () => {
+    filterText = '';
+    filterInput.value = '';
+    btnClearFilter.classList.add('hidden');
+    renderMeals();
+  });
+
+  document.getElementById('btnAddMeal').addEventListener('click', () => openEditMealModal(null));
+  document.getElementById('btnRenameMenu').addEventListener('click', openRenameMenuModal);
+
+  document.getElementById('btnDuplicateMenu').addEventListener('click', () => {
+    const curr = getActiveMenu();
+    const copy = clone(curr);
+    copy.id = uid('menu');
+    copy.title = curr.title + ' (Copia)';
+    copy.shortTitle = curr.shortTitle + ' *';
+    copy.sourcePdf = '';
+    copy.meals.forEach(ml => {
+      ml.id = uid('meal');
+      ml.dishes.forEach(d => {
+        d.id = uid('dish');
+        d.ingredients.forEach(i => (i.id = uid('ing')));
+      });
+    });
+    state.menus.push(copy);
+    state.activeMenuId = copy.id;
+    saveState();
+    renderAll();
+    showToast('Menú duplicado');
+  });
+
+  document.getElementById('btnDeleteMenu').addEventListener('click', () => {
+    if (state.menus.length <= 1) return;
+    const curr = getActiveMenu();
+    if (confirm(`¿Eliminar el menú "${curr.title}"?`)) {
+      state.menus = state.menus.filter(m => m.id !== curr.id);
+      state.activeMenuId = state.menus[0].id;
+      saveState();
+      renderAll();
+      showToast('Menú eliminado');
+    }
+  });
+
+  document.getElementById('btnCompare').addEventListener('click', openCompareModal);
+  document.getElementById('btnCatalog').addEventListener('click', openCatalogModal);
+  document.getElementById('btnShopping').addEventListener('click', openShoppingListModal);
+  document.getElementById('btnExportImport').addEventListener('click', openExportImportModal);
+  document.getElementById('btnResetDay').addEventListener('click', openResetModal);
+
+  // --------------------------------------------------------------------------
+  // Buscador Nutricional en Línea (Open Food Facts + USDA FoodData Central)
+  // --------------------------------------------------------------------------
+  function cleanBrandTag(tag) {
+    return String(tag || '')
+      .replace(/^[a-z]{2}:/i, '')
+      .replace(/-/g, ' ')
+      .trim();
+  }
+
+  async function searchOpenFoodFacts(query) {
+    const url =
+      'https://search.openfoodfacts.org/search?q=' +
+      encodeURIComponent(query) +
+      '&page_size=24&fields=product_name,brands,nutriments,countries_tags,code';
+    const res = await fetch(url, { mode: 'cors' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const hits = Array.isArray(data.hits) ? data.hits : [];
+
+    const parsed = hits
+      .map(h => {
+        const n = h.nutriments || {};
+        let kcal = Number(n['energy-kcal_100g']);
+        if (!Number.isFinite(kcal) || kcal <= 0) {
+          const kj = Number(n['energy-kj_100g']);
+          if (Number.isFinite(kj) && kj > 0) kcal = kj / 4.184;
+        }
+        if (!Number.isFinite(kcal)) return null;
+
+        const p = Number(n['proteins_100g']) || 0;
+        const c = Number(n['carbohydrates_100g']) || 0;
+        const g = Number(n['fat_100g']) || 0;
+        const name = String(h.product_name || '').trim();
+        if (!name) return null;
+
+        const brandsArr = Array.isArray(h.brands)
+          ? h.brands.map(cleanBrandTag).filter(Boolean)
+          : typeof h.brands === 'string'
+          ? [cleanBrandTag(h.brands)].filter(Boolean)
+          : [];
+        const brand = brandsArr.slice(0, 2).join(', ');
+        const isMx =
+          Array.isArray(h.countries_tags) &&
+          h.countries_tags.some(t => String(t).toLowerCase().includes('mexico'));
+
+        const displayName =
+          brand && !name.toLowerCase().includes(brand.toLowerCase())
+            ? `${name} (${brand})`
+            : name;
+
+        return {
+          name,
+          brand,
+          displayName,
+          unit: 'g',
+          kcal: Math.round(kcal * 10) / 10,
+          p: Math.round(p * 10) / 10,
+          c: Math.round(c * 10) / 10,
+          g: Math.round(g * 10) / 10,
+          isMx,
+          sourceLabel: 'Open Food Facts',
+          sourceUrl: h.code
+            ? 'https://mx.openfoodfacts.org/producto/' + encodeURIComponent(h.code)
+            : 'https://mx.openfoodfacts.org/'
+        };
+      })
+      .filter(Boolean);
+
+    // Prioritize Mexican products first, then deduplicate by displayName
+    parsed.sort((a, b) => Number(b.isMx) - Number(a.isMx));
+    const seen = new Set();
+    return parsed.filter(item => {
+      const k = item.displayName.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }
+
+  async function searchUSDA(query) {
+    const url =
+      'https://api.nal.usda.gov/fdc/v1/foods/search?api_key=DEMO_KEY&pageSize=15&query=' +
+      encodeURIComponent(query);
+    const res = await fetch(url, { mode: 'cors' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const foods = Array.isArray(data.foods) ? data.foods : [];
+
+    return foods
+      .map(f => {
+        const list = Array.isArray(f.foodNutrients) ? f.foodNutrients : [];
+        const findNut = (nums, namePart) => {
+          const hit =
+            list.find(n => nums.includes(String(n.nutrientNumber))) ||
+            list.find(n => String(n.nutrientName || '').toLowerCase().includes(namePart));
+          return hit ? Number(hit.value) || 0 : 0;
+        };
+
+        const kcalHit =
+          list.find(n => String(n.nutrientNumber) === '208') ||
+          list.find(
+            n =>
+              String(n.nutrientName || '').toLowerCase() === 'energy' &&
+              String(n.unitName || '').toUpperCase() === 'KCAL'
+          );
+        const kcal = kcalHit ? Number(kcalHit.value) : NaN;
+        if (!Number.isFinite(kcal)) return null;
+
+        const p = findNut(['203'], 'protein');
+        const c = findNut(['205'], 'carbohydrate');
+        const g = findNut(['204'], 'total lipid');
+
+        const rawDesc = String(f.description || '').trim();
+        if (!rawDesc) return null;
+        const name = rawDesc.charAt(0).toUpperCase() + rawDesc.slice(1).toLowerCase();
+        const brand = String(f.brandName || f.brandOwner || '').trim();
+        const displayName = brand ? `${name} (${brand})` : name;
+
+        return {
+          name,
+          brand,
+          displayName,
+          unit: 'g',
+          kcal: Math.round(kcal * 10) / 10,
+          p: Math.round(p * 10) / 10,
+          c: Math.round(c * 10) / 10,
+          g: Math.round(g * 10) / 10,
+          isMx: false,
+          sourceLabel: 'USDA',
+          sourceUrl: f.fdcId
+            ? 'https://fdc.nal.usda.gov/food-details/' + encodeURIComponent(f.fdcId) + '/nutrients'
+            : 'https://fdc.nal.usda.gov/'
+        };
+      })
+      .filter(Boolean);
+  }
+
+  async function searchOnlineFoods(query, source = 'auto') {
+    if (source === 'off') {
+      return await searchOpenFoodFacts(query);
+    }
+    if (source === 'usda') {
+      return await searchUSDA(query);
+    }
+
+    // Auto: try Open Food Facts first (great for Spanish & Mexican brands), fallback/supplement with USDA
+    let offResults = [];
+    let offError = null;
+    try {
+      offResults = await searchOpenFoodFacts(query);
+    } catch (e) {
+      offError = e;
+    }
+
+    if (offResults.length >= 6) {
+      return offResults;
+    }
+
+    let usdaResults = [];
+    try {
+      usdaResults = await searchUSDA(query);
+    } catch (e) {
+      if (offError) throw offError;
+    }
+
+    return [...offResults, ...usdaResults];
+  }
+
+  function openOnlineFoodSearchModal({
+    title = 'Buscar alimento en línea',
+    initialQuery = '',
+    showQty = true,
+    defaultQty = 100,
+    onSelect
+  }) {
+    let activeSource = 'auto';
+
+    openModal({
+      title,
+      wide: true,
+      bodyHtml: `
+        <p style="margin-top:0;font-size:0.83rem;color:var(--text-muted);">
+          Consulta en tiempo real calorías y macronutrientes (por cada 100 g) desde
+          <a class="ref-link" href="https://mx.openfoodfacts.org/" target="_blank" rel="noopener noreferrer">Open Food Facts México ↗</a>
+          (productos en español y marcas comerciales) y
+          <a class="ref-link" href="https://fdc.nal.usda.gov/" target="_blank" rel="noopener noreferrer">USDA FoodData Central ↗</a>
+          (base oficial del Depto. de Agricultura de EE. UU.).
+        </p>
+
+        <form class="online-search-bar" id="onlineSearchForm">
+          <input
+            type="text"
+            id="onlineSearchInput"
+            value="${escHtml(initialQuery)}"
+            placeholder="Ej. yogurt griego Oikos, pan Bimbo cero, pechuga de pavo, chía..."
+            required
+          />
+          <button type="submit" class="btn btn-primary" id="btnRunOnlineSearch">🔍 Buscar</button>
+        </form>
+
+        <div class="online-source-tabs">
+          <div class="source-pills" id="sourcePills">
+            <button type="button" class="source-pill active" data-src="auto">✨ Automático</button>
+            <button type="button" class="source-pill" data-src="off">🇲🇽 Open Food Facts</button>
+            <button type="button" class="source-pill" data-src="usda">🇺🇸 USDA Genéricos</button>
+          </div>
+          <span style="font-size:0.75rem;color:var(--text-light);" id="onlineCountLabel"></span>
+        </div>
+
+        <div class="online-results" id="onlineResults">
+          <div class="online-status">Escribe un alimento o marca comercial y presiona <strong>Buscar</strong>.</div>
+        </div>
+      `,
+      footerHtml: `
+        <div class="ref-footer-inline" style="margin-right:auto;">
+          <span>Fuentes:</span>
+          <a class="ref-link" href="https://mx.openfoodfacts.org/" target="_blank" rel="noopener noreferrer">mx.openfoodfacts.org ↗</a>
+          <span>·</span>
+          <a class="ref-link" href="https://fdc.nal.usda.gov/" target="_blank" rel="noopener noreferrer">fdc.nal.usda.gov ↗</a>
+        </div>
+        <button class="btn btn-ghost" id="onlineClose">Cerrar</button>
+      `,
+      onOpen: (body, footer) => {
+        footer.querySelector('#onlineClose').addEventListener('click', closeModal);
+        const input = body.querySelector('#onlineSearchInput');
+        const form = body.querySelector('#onlineSearchForm');
+        const resultsEl = body.querySelector('#onlineResults');
+        const countLabel = body.querySelector('#onlineCountLabel');
+
+        async function runSearch() {
+          const q = input.value.trim();
+          if (!q) return;
+
+          countLabel.textContent = '';
+          resultsEl.innerHTML = `<div class="online-status"><span class="spinner"></span>Buscando "<strong>${escHtml(q)}</strong>" en bases nutricionales...</div>`;
+
+          try {
+            const items = await searchOnlineFoods(q, activeSource);
+            if (!items.length) {
+              resultsEl.innerHTML = `
+                <div class="online-status">
+                  No se encontraron resultados con información nutricional para "<strong>${escHtml(q)}</strong>".
+                  <br><small>Prueba con un término más corto o cambia a la pestaña <b>USDA Genéricos</b> (en inglés o español).</small>
+                </div>`;
+              return;
+            }
+
+            countLabel.textContent = `${items.length} resultados encontrados`;
+            resultsEl.innerHTML = items
+              .map(
+                (item, idx) => `
+              <div class="online-card" data-res-idx="${idx}">
+                <div class="online-card-info">
+                  <div class="online-card-title">
+                    <span>${escHtml(item.name)}</span>
+                    ${item.isMx ? `<span class="online-badge-mx">🇲🇽 México</span>` : ''}
+                    <span class="online-badge-src">${escHtml(item.sourceLabel)}</span>
+                    ${
+                      item.sourceUrl
+                        ? `<a class="ref-link-xs" href="${escHtml(item.sourceUrl)}" target="_blank" rel="noopener noreferrer" title="Abrir ficha nutricional original">Ver ficha ↗</a>`
+                        : ''
+                    }
+                  </div>
+                  ${item.brand ? `<div class="online-card-brand">Marca: ${escHtml(item.brand)}</div>` : ''}
+                  <div class="online-card-macros">
+                    <span class="okcal">${fmt(item.kcal)} kcal / 100g</span>
+                    <span style="color:var(--p-color);">P ${item.p}g</span>
+                    <span style="color:var(--c-color);">C ${item.c}g</span>
+                    <span style="color:var(--g-color);">G ${item.g}g</span>
+                  </div>
+                </div>
+                <div class="online-card-actions">
+                  ${
+                    showQty
+                      ? `<input type="number" class="online-qty-input" min="1" step="any" value="${defaultQty}" title="Cantidad en gramos" /><span style="font-size:0.78rem;color:var(--text-muted);font-weight:700;">g</span>`
+                      : ''
+                  }
+                  <button type="button" class="btn btn-primary btn-sm" data-pick-idx="${idx}">
+                    ${showQty ? '+ Agregar' : 'Usar datos'}
+                  </button>
+                </div>
+              </div>
+            `
+              )
+              .join('');
+
+            resultsEl.querySelectorAll('[data-pick-idx]').forEach(btn => {
+              btn.addEventListener('click', () => {
+                const chosen = items[Number(btn.dataset.pickIdx)];
+                const card = btn.closest('.online-card');
+                const qtyInput = card ? card.querySelector('.online-qty-input') : null;
+                const qty = qtyInput ? Math.max(1, Number(qtyInput.value) || 100) : defaultQty;
+                if (onSelect) onSelect(chosen, qty);
+              });
+            });
+          } catch (err) {
+            resultsEl.innerHTML = `
+              <div class="online-status">
+                No se pudo conectar con la base de datos en línea (${escHtml(err.message || 'error de red')}).
+                <br><small>Verifica tu conexión a internet o prueba cambiando la pestaña de fuente arriba.</small>
+              </div>`;
+          }
+        }
+
+        body.querySelectorAll('#sourcePills .source-pill').forEach(pill => {
+          pill.addEventListener('click', () => {
+            activeSource = pill.dataset.src;
+            body.querySelectorAll('#sourcePills .source-pill').forEach(p =>
+              p.classList.toggle('active', p === pill)
+            );
+            if (input.value.trim()) runSearch();
+          });
+        });
+
+        form.addEventListener('submit', e => {
+          e.preventDefault();
+          runSearch();
+        });
+
+        input.focus();
+        if (initialQuery) {
+          runSearch();
+        }
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Theme Switcher (Claro / Oscuro / Automático según sistema)
+  // --------------------------------------------------------------------------
+  const THEME_KEY = 'mi_plan_nutricional_theme';
+  const darkMediaQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+  function getThemePreference() {
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      if (saved === 'light' || saved === 'dark' || saved === 'auto') return saved;
+    } catch (e) {}
+    return 'auto';
+  }
+
+  function applyTheme(pref) {
+    const resolvedDark = pref === 'dark' || (pref === 'auto' && darkMediaQuery && darkMediaQuery.matches);
+    if (resolvedDark) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    document.querySelectorAll('#themeSwitcher .theme-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.themePref === pref);
+    });
+  }
+
+  function setThemePreference(pref) {
+    try {
+      localStorage.setItem(THEME_KEY, pref);
+    } catch (e) {}
+    applyTheme(pref);
+    const labels = { light: 'Modo claro activado', dark: 'Modo oscuro activado', auto: 'Modo automático (según sistema)' };
+    showToast(labels[pref] || 'Tema actualizado');
+  }
+
+  document.querySelectorAll('#themeSwitcher .theme-btn').forEach(btn => {
+    btn.addEventListener('click', () => setThemePreference(btn.dataset.themePref));
+  });
+
+  if (darkMediaQuery) {
+    const onSysChange = () => {
+      if (getThemePreference() === 'auto') applyTheme('auto');
+    };
+    if (darkMediaQuery.addEventListener) {
+      darkMediaQuery.addEventListener('change', onSysChange);
+    } else if (darkMediaQuery.addListener) {
+      darkMediaQuery.addListener(onSysChange);
+    }
+  }
+
+  applyTheme(getThemePreference());
+
+  // --------------------------------------------------------------------------
+  // Apartado: Mis Platillos (Creador de platillos + Recetario + Agregar a Menú)
+  // --------------------------------------------------------------------------
+  function updateCustomDishesBadge() {
+    const badge = document.getElementById('customDishesCountBadge');
+    const count = (state.customDishes || []).length;
+    badge.textContent = count;
+    badge.classList.toggle('hidden', count === 0);
+  }
+
+  function setActiveView(view) {
+    activeView = view;
+    const isDishes = view === 'dishes';
+    document.getElementById('menusView').classList.toggle('hidden', isDishes);
+    document.getElementById('dishesView').classList.toggle('hidden', !isDishes);
+    document.getElementById('btnDishesStudio').classList.toggle('studio-active', isDishes);
+    renderDayTabs();
+    if (isDishes) {
+      renderDishBuilder();
+      renderDishesLibrary();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      updateDashboard();
+      renderMeals();
+    }
+  }
+
+  function updateBuilderLiveTotals() {
+    const dt = calcDish({ servings: 1, ingredients: builderDraft.ingredients });
+    document.getElementById('builderTotalKcal').textContent = `${fmt(dt.kcal)} kcal`;
+    document.getElementById('builderTotalMacros').innerHTML = `
+      <span class="mp">P ${fmt(dt.p, 1)}g</span>
+      <span class="mc">C ${fmt(dt.c, 1)}g</span>
+      <span class="mg">G ${fmt(dt.g, 1)}g</span>
+    `;
+
+    const pKcal = dt.p * 4;
+    const cKcal = dt.c * 4;
+    const gKcal = dt.g * 9;
+    const totalMacroKcal = pKcal + cKcal + gKcal;
+    const pPct = totalMacroKcal > 0 ? Math.round((pKcal / totalMacroKcal) * 100) : 0;
+    const cPct = totalMacroKcal > 0 ? Math.round((cKcal / totalMacroKcal) * 100) : 0;
+    const gPct = totalMacroKcal > 0 ? Math.max(0, 100 - pPct - cPct) : 0;
+    document.getElementById('bBarP').style.width = `${pPct}%`;
+    document.getElementById('bBarC').style.width = `${cPct}%`;
+    document.getElementById('bBarG').style.width = `${gPct}%`;
+
+    builderDraft.ingredients.forEach(ing => {
+      const it = calcIngredient(ing, 1);
+      const kcalEl = document.querySelector(`[data-bing-kcal="${ing.id}"]`);
+      const macroEl = document.querySelector(`[data-bing-macros="${ing.id}"]`);
+      const baseEl = document.querySelector(`[data-bing-base="${ing.id}"]`);
+      if (kcalEl) kcalEl.textContent = `${fmt(it.kcal)} kcal`;
+      if (macroEl) macroEl.textContent = `P ${fmt(it.p, 1)} · C ${fmt(it.c, 1)} · G ${fmt(it.g, 1)}`;
+      if (baseEl) {
+        baseEl.textContent = formatIngBaseLabel(ing);
+      }
+      const equivEl = document.querySelector(`[data-bing-equiv="${ing.id}"]`);
+      if (equivEl) {
+        equivEl.textContent = formatCupEquivText(ing);
+      }
+    });
+  }
+
+  function renderDishBuilder() {
+    const isEditing = Boolean(builderDraft.editingId);
+    document.getElementById('builderModeBadge').textContent = isEditing ? 'Editando platillo' : 'Nuevo platillo';
+    document.getElementById('builderHeading').textContent = isEditing
+      ? `Editando: ${builderDraft.name || 'Platillo'}`
+      : 'Crear un platillo nuevo';
+    document.getElementById('btnBuilderSave').textContent = isEditing ? '💾 Actualizar platillo' : '💾 Guardar platillo';
+
+    const nameIn = document.getElementById('bDishName');
+    const catIn = document.getElementById('bDishCategory');
+    const noteIn = document.getElementById('bDishNote');
+    if (document.activeElement !== nameIn) nameIn.value = builderDraft.name;
+    catIn.value = builderDraft.category || 'Comida';
+    if (document.activeElement !== noteIn) noteIn.value = builderDraft.note || '';
+
+    // Emoji selector
+    const emojiRow = document.getElementById('builderEmojiRow');
+    emojiRow.innerHTML = EMOJI_CHOICES.map(
+      em => `<button type="button" class="btn btn-xs ${em === builderDraft.icon ? 'btn-primary' : 'btn-ghost'}" data-bem="${em}" style="font-size:1.1rem;">${em}</button>`
+    ).join('');
+    emojiRow.querySelectorAll('button').forEach(b => {
+      b.addEventListener('click', () => {
+        builderDraft.icon = b.dataset.bem;
+        emojiRow.querySelectorAll('button').forEach(x => {
+          x.classList.toggle('btn-primary', x === b);
+          x.classList.toggle('btn-ghost', x !== b);
+        });
+      });
+    });
+
+    // Ingredients table
+    const tbody = document.getElementById('builderIngTbody');
+    if (!builderDraft.ingredients.length) {
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-light);padding:16px;">Agrega ingredientes abajo desde el catálogo o usando <strong>🌐 Buscar en línea</strong> para calcular las calorías del platillo.</td></tr>`;
+    } else {
+      tbody.innerHTML = builderDraft.ingredients
+        .map(ing => {
+          const it = calcIngredient(ing, 1);
+          const perLabel = ing.unit === 'pza' ? 'pza' : '100' + ing.unit;
+          return `
+            <tr>
+              <td class="ing-name-cell">
+                <input type="text" class="ing-name-input" list="foodCatalogDatalist" value="${escHtml(ing.name)}" data-bact="name" data-bid="${ing.id}" />
+                <input type="text" class="ing-measure-input" value="${escHtml(ing.measure || '')}" data-bact="measure" data-bid="${ing.id}" placeholder="Equivalencia (opcional)" />
+              </td>
+              <td style="white-space:nowrap;">
+                ${
+                  isCupUnit(ing.unit)
+                    ? `
+                      <div class="cup-stepper">
+                        <button type="button" class="qty-btn" data-bact="dec" data-bid="${ing.id}" title="Medida anterior">−</button>
+                        <select class="unit-select" data-bact="unit" data-bid="${ing.id}">
+                          ${renderUnitOptionsHtml(ing.unit)}
+                        </select>
+                        <button type="button" class="qty-btn" data-bact="inc" data-bid="${ing.id}" title="Siguiente medida">+</button>
+                      </div>
+                      <span class="cup-equiv-tag" data-bing-equiv="${ing.id}">${formatCupEquivText(ing)}</span>
+                    `
+                    : `
+                      <div class="qty-stepper">
+                        <button type="button" class="qty-btn" data-bact="dec" data-bid="${ing.id}">−</button>
+                        <input type="number" class="qty-input" min="0" step="any" value="${ing.amount}" data-bact="amount" data-bid="${ing.id}" />
+                        <button type="button" class="qty-btn" data-bact="inc" data-bid="${ing.id}">+</button>
+                      </div>
+                      <select class="unit-select" data-bact="unit" data-bid="${ing.id}">
+                        ${renderUnitOptionsHtml(ing.unit)}
+                      </select>
+                    `
+                }
+              </td>
+              <td>
+                <button type="button" class="kcal100-btn" data-bact="nutr" data-bid="${ing.id}" title="Ajustar calorías, macros y peso de 1 taza">
+                  <span data-bing-base="${ing.id}">${formatIngBaseLabel(ing)}</span> ✎
+                </button>
+              </td>
+              <td style="text-align:right;">
+                <div class="ing-kcal-val" data-bing-kcal="${ing.id}">${fmt(it.kcal)} kcal</div>
+                <div class="ing-macros-val" data-bing-macros="${ing.id}">P ${fmt(it.p, 1)} · C ${fmt(it.c, 1)} · G ${fmt(it.g, 1)}</div>
+              </td>
+              <td style="text-align:right;width:36px;">
+                <button type="button" class="icon-btn-sm danger" data-bact="del" data-bid="${ing.id}" title="Quitar ingrediente">×</button>
+              </td>
+            </tr>
+          `;
+        })
+        .join('');
+
+      // Bind ingredient row events
+      tbody.querySelectorAll('[data-bact="amount"]').forEach(inp => {
+        inp.addEventListener('input', () => {
+          const item = builderDraft.ingredients.find(i => i.id === inp.dataset.bid);
+          if (item) {
+            item.amount = Math.max(0, Number(inp.value) || 0);
+            updateBuilderLiveTotals();
+          }
+        });
+      });
+
+      tbody.querySelectorAll('[data-bact="name"]').forEach(inp => {
+        inp.addEventListener('input', () => {
+          const item = builderDraft.ingredients.find(i => i.id === inp.dataset.bid);
+          if (!item) return;
+          item.name = inp.value;
+          const match = findCatalogByName(inp.value);
+          if (match) {
+            item.catalogId = match.id;
+            item.kcal100 = match.kcal;
+            item.p100 = match.p;
+            item.c100 = match.c;
+            item.g100 = match.g;
+            item.unit = match.unit;
+            const row = inp.closest('tr');
+            const sel = row ? row.querySelector('[data-bact="unit"]') : null;
+            if (sel) sel.value = match.unit;
+          }
+          updateBuilderLiveTotals();
+        });
+      });
+
+      tbody.querySelectorAll('[data-bact="measure"]').forEach(inp => {
+        inp.addEventListener('input', () => {
+          const item = builderDraft.ingredients.find(i => i.id === inp.dataset.bid);
+          if (item) item.measure = inp.value;
+        });
+      });
+
+      tbody.querySelectorAll('[data-bact="unit"]').forEach(sel => {
+        sel.addEventListener('change', () => {
+          const item = builderDraft.ingredients.find(i => i.id === sel.dataset.bid);
+          if (item) {
+            const wasCup = isCupUnit(item.unit);
+            convertIngredientUnit(item, sel.value);
+            const nowCup = isCupUnit(item.unit);
+            if (wasCup !== nowCup) {
+              renderDishBuilder();
+            } else {
+              updateBuilderLiveTotals();
+            }
+          }
+        });
+      });
+
+      tbody.querySelectorAll('button[data-bact]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.bid;
+          const act = btn.dataset.bact;
+          const item = builderDraft.ingredients.find(i => i.id === id);
+          if (!item) return;
+
+          if (act === 'inc' || act === 'dec') {
+            const row = btn.closest('tr');
+            if (isCupUnit(item.unit)) {
+              stepCupUnit(item, act === 'inc' ? 1 : -1);
+              const sel = row ? row.querySelector('[data-bact="unit"]') : null;
+              if (sel) sel.value = item.unit;
+            } else {
+              const step = smartStep(Number(item.amount) || 0, item.unit);
+              const delta = act === 'inc' ? step : -step;
+              item.amount = Math.max(0, Number(((Number(item.amount) || 0) + delta).toFixed(2)));
+              const inp = row ? row.querySelector('[data-bact="amount"]') : null;
+              if (inp) inp.value = item.amount;
+            }
+            updateBuilderLiveTotals();
+          } else if (act === 'del') {
+            builderDraft.ingredients = builderDraft.ingredients.filter(i => i.id !== id);
+            renderDishBuilder();
+          } else if (act === 'nutr') {
+            openBuilderIngNutrModal(item);
+          }
+        });
+      });
+    }
+
+    updateBuilderLiveTotals();
+  }
+
+  function openBuilderIngNutrModal(ing) {
+    const baseU = getIngredientBaseUnit(ing);
+    const baseUnit = ing.unit === 'pza' ? 'por pieza' : `por cada 100 ${baseU}`;
+    const cupG = getCupGrams(ing);
+    openModal({
+      title: `Valores nutricionales: ${ing.name}`,
+      bodyHtml: `
+        <div class="form-grid">
+          <div class="form-field full">
+            <label>Nombre</label>
+            <input type="text" id="bmName" value="${escHtml(ing.name)}" />
+          </div>
+          <div class="form-field">
+            <label>Calorías (${baseUnit})</label>
+            <input type="number" id="bmKcal" min="0" step="any" value="${ing.kcal100}" />
+          </div>
+          <div class="form-field">
+            <label>Proteínas g (${baseUnit})</label>
+            <input type="number" id="bmP" min="0" step="any" value="${ing.p100}" />
+          </div>
+          <div class="form-field">
+            <label>Carbohidratos g (${baseUnit})</label>
+            <input type="number" id="bmC" min="0" step="any" value="${ing.c100}" />
+          </div>
+          <div class="form-field">
+            <label>Grasas g (${baseUnit})</label>
+            <input type="number" id="bmG" min="0" step="any" value="${ing.g100}" />
+          </div>
+          <div class="form-field full">
+            <label>Equivalencia de 1 taza (${baseU}) — usado para taza, ½, ⅓ y ¼ taza</label>
+            <input type="number" id="bmCupG" min="1" step="any" value="${cupG}" />
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn btn-soft" id="bmOnline" style="margin-right:auto;">🌐 Buscar en línea</button>
+        <button class="btn btn-ghost" id="bmCancel">Cancelar</button>
+        <button class="btn btn-primary" id="bmSave">Guardar</button>
+      `,
+      onOpen: (body, footer) => {
+        footer.querySelector('#bmCancel').addEventListener('click', closeModal);
+        footer.querySelector('#bmOnline').addEventListener('click', () => {
+          const q = body.querySelector('#bmName').value.trim() || ing.name;
+          openOnlineFoodSearchModal({
+            title: `Buscar en línea: ${q}`,
+            initialQuery: q,
+            showQty: false,
+            onSelect: food => {
+              ing.name = food.displayName;
+              ing.kcal100 = food.kcal;
+              ing.p100 = food.p;
+              ing.c100 = food.c;
+              ing.g100 = food.g;
+              ing.unit = food.unit;
+              upsertCatalogItem({ name: food.displayName, unit: food.unit, kcal: food.kcal, p: food.p, c: food.c, g: food.g, category: food.sourceLabel });
+              saveState();
+              renderDishBuilder();
+              closeModal();
+            }
+          });
+        });
+        footer.querySelector('#bmSave').addEventListener('click', () => {
+          ing.name = body.querySelector('#bmName').value.trim() || ing.name;
+          ing.kcal100 = Math.max(0, Number(body.querySelector('#bmKcal').value) || 0);
+          ing.p100 = Math.max(0, Number(body.querySelector('#bmP').value) || 0);
+          ing.c100 = Math.max(0, Number(body.querySelector('#bmC').value) || 0);
+          ing.g100 = Math.max(0, Number(body.querySelector('#bmG').value) || 0);
+          ing.cupGrams = Math.max(1, Number(body.querySelector('#bmCupG').value) || cupG);
+          const savedCat = upsertCatalogItem({ name: ing.name, unit: ing.unit === 'pza' ? 'pza' : baseU, kcal: ing.kcal100, p: ing.p100, c: ing.c100, g: ing.g100, category: 'Personalizados' });
+          savedCat.cupGrams = ing.cupGrams;
+          saveState();
+          renderDishBuilder();
+          closeModal();
+        });
+      }
+    });
+  }
+
+  function saveBuilderDish() {
+    const name = document.getElementById('bDishName').value.trim();
+    const category = document.getElementById('bDishCategory').value;
+    const note = document.getElementById('bDishNote').value.trim();
+
+    if (!name) {
+      showToast('Escribe un nombre para el platillo');
+      document.getElementById('bDishName').focus();
+      return null;
+    }
+
+    const cleanIngredients = clone(builderDraft.ingredients).map(i => ({ ...i, id: uid('ing') }));
+    let savedDish;
+
+    if (builderDraft.editingId) {
+      const idx = state.customDishes.findIndex(d => d.id === builderDraft.editingId);
+      if (idx >= 0) {
+        state.customDishes[idx] = {
+          ...state.customDishes[idx],
+          name,
+          icon: builderDraft.icon || '🍽️',
+          category,
+          note,
+          ingredients: cleanIngredients
+        };
+        savedDish = state.customDishes[idx];
+      }
+    }
+
+    if (!savedDish) {
+      savedDish = {
+        id: uid('cdish'),
+        name,
+        icon: builderDraft.icon || '🍽️',
+        category,
+        note,
+        ingredients: cleanIngredients,
+        createdAt: Date.now()
+      };
+      state.customDishes.unshift(savedDish);
+    }
+
+    saveState();
+    updateCustomDishesBadge();
+    builderDraft = createEmptyBuilderDraft();
+    renderDishBuilder();
+    renderDishesLibrary();
+    showToast(`Platillo guardado: ${savedDish.name}`);
+    return savedDish;
+  }
+
+  // Modal: Elegir a qué Menú y Tiempo de Comida agregar un platillo
+  function openAddDishToMenuModal(dishObj, suggestedCategory = '') {
+    const dt = calcDish({ servings: 1, ingredients: dishObj.ingredients || [] });
+
+    openModal({
+      title: `Agregar "${dishObj.name}" a un menú`,
+      bodyHtml: `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 13px;border-radius:11px;background:var(--surface-subtle);border:1px solid var(--border);margin-bottom:14px;">
+          <div>
+            <strong>${escHtml(dishObj.icon || '🍽️')} ${escHtml(dishObj.name)}</strong>
+            <div style="font-size:0.78rem;color:var(--text-muted);margin-top:2px;">
+              ${(dishObj.ingredients || []).length} ingredientes · P ${fmt(dt.p, 1)}g · C ${fmt(dt.c, 1)}g · G ${fmt(dt.g, 1)}g
+            </div>
+          </div>
+          <div class="dish-kcal-badge">${fmt(dt.kcal)} <small>kcal</small></div>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="addToMenuSel">Menú destino</label>
+            <select id="addToMenuSel">
+              ${state.menus
+                .map(m => `<option value="${m.id}" ${m.id === state.activeMenuId ? 'selected' : ''}>${escHtml(m.title)} (${fmt(calcMenu(m).kcal)} kcal)</option>`)
+                .join('')}
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="addToMealSel">Tiempo de comida</label>
+            <select id="addToMealSel"></select>
+          </div>
+          <div class="form-field">
+            <label for="addToServingsSel">Porción inicial</label>
+            <select id="addToServingsSel">
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="1.5">1.5×</option>
+              <option value="2">2×</option>
+            </select>
+          </div>
+          <div class="form-field" style="justify-content:flex-end;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;color:var(--text);padding-bottom:8px;">
+              <input type="checkbox" id="addAndJumpChk" />
+              Ir a ver ese menú al agregar
+            </label>
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn btn-ghost" id="atmCancel">Cancelar</button>
+        <button class="btn btn-primary" id="atmConfirm">+ Agregar al menú</button>
+      `,
+      onOpen: (body, footer) => {
+        const menuSel = body.querySelector('#addToMenuSel');
+        const mealSel = body.querySelector('#addToMealSel');
+
+        function populateMeals() {
+          const targetMenu = state.menus.find(m => m.id === menuSel.value) || state.menus[0];
+          const meals = targetMenu ? targetMenu.meals : [];
+          mealSel.innerHTML = meals
+            .map(ml => `<option value="${ml.id}">${escHtml(ml.name)}${ml.time ? ' (' + escHtml(ml.time) + ')' : ''}</option>`)
+            .join('');
+          // Preselect meal matching dish category if present
+          const catLower = (suggestedCategory || dishObj.category || '').toLowerCase();
+          const matchedMeal = meals.find(ml => ml.name.toLowerCase() === catLower);
+          if (matchedMeal) mealSel.value = matchedMeal.id;
+        }
+
+        populateMeals();
+        menuSel.addEventListener('change', populateMeals);
+
+        footer.querySelector('#atmCancel').addEventListener('click', closeModal);
+        footer.querySelector('#atmConfirm').addEventListener('click', () => {
+          const targetMenu = state.menus.find(m => m.id === menuSel.value);
+          if (!targetMenu) return;
+          const targetMeal = targetMenu.meals.find(ml => ml.id === mealSel.value);
+          if (!targetMeal) {
+            showToast('Ese menú no tiene tiempos de comida');
+            return;
+          }
+          const servings = Number(body.querySelector('#addToServingsSel').value) || 1;
+          const jump = body.querySelector('#addAndJumpChk').checked;
+
+          const freshDish = cloneDishFresh(dishObj);
+          freshDish.servings = servings;
+          targetMeal.dishes.push(freshDish);
+
+          saveState();
+          renderDayTabs();
+          closeModal();
+          showToast(`"${dishObj.name}" agregado a ${targetMenu.shortTitle} → ${targetMeal.name}`);
+
+          if (jump) {
+            state.activeMenuId = targetMenu.id;
+            saveState();
+            setActiveView('menus');
+            setTimeout(() => {
+              const sec = document.getElementById('meal-' + targetMeal.id);
+              if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 80);
+          }
+        });
+      }
+    });
+  }
+
+  function renderDishesLibrary() {
+    const grid = document.getElementById('recipeLibraryGrid');
+    const allItems = getDishLibrary();
+    const q = librarySearch.trim().toLowerCase();
+
+    const filtered = allItems.filter(item => {
+      if (libraryFilter === 'custom' && !item.isCustom) return false;
+      if (libraryFilter === 'pdf' && item.isCustom) return false;
+      if (!q) return true;
+      if (item.dish.name.toLowerCase().includes(q)) return true;
+      if ((item.mealName || '').toLowerCase().includes(q)) return true;
+      return (item.dish.ingredients || []).some(i => i.name.toLowerCase().includes(q));
+    });
+
+    if (!filtered.length) {
+      grid.innerHTML = `
+        <div class="empty-state" style="grid-column:1/-1;">
+          ${
+            libraryFilter === 'custom'
+              ? 'Todavía no has creado platillos propios. Usa el formulario de arriba para crear tu primer platillo.'
+              : 'No se encontraron platillos con ese filtro.'
+          }
+        </div>
+      `;
+      return;
+    }
+
+    grid.innerHTML = filtered
+      .map((item, idx) => {
+        const dt = calcDish(item.dish);
+        const ings = item.dish.ingredients || [];
+        const previewIngs = ings.slice(0, 5);
+        const extraCount = Math.max(0, ings.length - previewIngs.length);
+        return `
+          <article class="recipe-card" data-lib-idx="${idx}">
+            <div class="recipe-card-head">
+              <div class="recipe-card-title-wrap">
+                <div class="dish-emoji">${escHtml(item.dish.icon || '🍽️')}</div>
+                <div>
+                  <h4 class="recipe-card-title">${escHtml(item.dish.name)}</h4>
+                  <div class="recipe-card-badges">
+                    ${item.isCustom ? '<span class="badge-custom">⭐ Mi platillo</span>' : '<span class="badge-cat">📄 PDF</span>'}
+                    <span class="badge-cat">${escHtml(item.mealName)}</span>
+                  </div>
+                </div>
+              </div>
+              <div class="dish-kcal-badge">${fmt(dt.kcal)} <small>kcal</small></div>
+            </div>
+
+            <div class="dish-macro-mini">
+              <span class="mp">P ${fmt(dt.p, 1)}g</span>
+              <span class="mc">C ${fmt(dt.c, 1)}g</span>
+              <span class="mg">G ${fmt(dt.g, 1)}g</span>
+            </div>
+
+            <ul class="recipe-card-ing-list">
+              ${previewIngs
+                .map(i => `<li><span>${escHtml(i.name)}</span><span>${isCupUnit(i.unit) ? escHtml(getUnitLabel(i.unit)) : `${i.amount} ${escHtml(getUnitLabel(i.unit))}`}</span></li>`)
+                .join('')}
+              ${extraCount > 0 ? `<li style="color:var(--text-light);font-style:italic;">+ ${extraCount} ingrediente(s) más...</li>` : ''}
+            </ul>
+
+            <div class="recipe-card-footer">
+              <button type="button" class="btn btn-primary btn-sm" data-lib-act="add-to-menu" data-lib-idx="${idx}">➕ Agregar a un menú</button>
+              <div class="recipe-card-actions">
+                <button type="button" class="icon-btn-sm" data-lib-act="copy" data-lib-idx="${idx}" title="Copiar texto del platillo">📋</button>
+                <button type="button" class="icon-btn-sm" data-lib-act="edit" data-lib-idx="${idx}" title="${item.isCustom ? 'Editar platillo' : 'Cargar como base para editar y guardar copia'}">✏️</button>
+                <button type="button" class="icon-btn-sm" data-lib-act="dup" data-lib-idx="${idx}" title="Duplicar en Mis Platillos">📑</button>
+                ${
+                  item.isCustom
+                    ? `<button type="button" class="icon-btn-sm danger" data-lib-act="del" data-lib-idx="${idx}" title="Eliminar de Mis Platillos">🗑️</button>`
+                    : ''
+                }
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+
+    grid.querySelectorAll('button[data-lib-act]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const item = filtered[Number(btn.dataset.libIdx)];
+        if (!item) return;
+        const act = btn.dataset.libAct;
+
+        if (act === 'add-to-menu') {
+          openAddDishToMenuModal(item.dish, item.mealName);
+        } else if (act === 'copy') {
+          copyTextToClipboard(formatDishAsText(item.dish), `Platillo copiado: ${item.dish.name}`);
+        } else if (act === 'edit') {
+          builderDraft = {
+            editingId: item.isCustom ? item.customId : null,
+            name: item.isCustom ? item.dish.name : item.dish.name + ' (Mi versión)',
+            icon: item.dish.icon || '🍽️',
+            category: item.mealName || 'Comida',
+            note: item.dish.note || '',
+            ingredients: clone(item.dish.ingredients || []).map(i => ({ ...i, id: uid('ing') }))
+          };
+          renderDishBuilder();
+          document.getElementById('dishBuilderCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+          showToast(item.isCustom ? `Editando "${item.dish.name}"` : 'Cargado en el creador como nueva versión');
+        } else if (act === 'dup') {
+          const copy = {
+            id: uid('cdish'),
+            name: item.dish.name + ' (Copia)',
+            icon: item.dish.icon || '🍽️',
+            category: item.mealName || 'Comida',
+            note: item.dish.note || '',
+            ingredients: clone(item.dish.ingredients || []).map(i => ({ ...i, id: uid('ing') })),
+            createdAt: Date.now()
+          };
+          state.customDishes.unshift(copy);
+          saveState();
+          updateCustomDishesBadge();
+          renderDishesLibrary();
+          showToast(`Copiado a Mis Platillos: ${copy.name}`);
+        } else if (act === 'del' && item.isCustom) {
+          if (confirm(`¿Eliminar "${item.dish.name}" de Mis Platillos? (No borrará los que ya agregaste a tus menús).`)) {
+            state.customDishes = state.customDishes.filter(d => d.id !== item.customId);
+            if (builderDraft.editingId === item.customId) {
+              builderDraft = createEmptyBuilderDraft();
+              renderDishBuilder();
+            }
+            saveState();
+            updateCustomDishesBadge();
+            renderDishesLibrary();
+            showToast('Platillo eliminado de Mis Platillos');
+          }
+        }
+      });
+    });
+  }
+
+  // Static bindings for Dish Studio
+  document.getElementById('btnDishesStudio').addEventListener('click', () => {
+    setActiveView(activeView === 'dishes' ? 'menus' : 'dishes');
+  });
+  document.getElementById('btnBackToMenus').addEventListener('click', () => setActiveView('menus'));
+
+  document.getElementById('bDishName').addEventListener('input', e => {
+    builderDraft.name = e.target.value;
+  });
+  document.getElementById('bDishCategory').addEventListener('change', e => {
+    builderDraft.category = e.target.value;
+  });
+  document.getElementById('bDishNote').addEventListener('input', e => {
+    builderDraft.note = e.target.value;
+  });
+
+  const builderForm = document.getElementById('builderAddIngForm');
+  builderForm.elements.bIngName.addEventListener('input', () => {
+    const match = findCatalogByName(builderForm.elements.bIngName.value);
+    if (match && !isCupUnit(builderForm.elements.bIngUnit.value)) {
+      builderForm.elements.bIngUnit.value = match.unit;
+    }
+  });
+  builderForm.elements.bIngUnit.addEventListener('change', () => {
+    const u = builderForm.elements.bIngUnit.value;
+    const isCup = isCupUnit(u);
+    const amtEl = builderForm.elements.bIngAmount;
+    amtEl.classList.toggle('hidden', isCup);
+    amtEl.required = !isCup;
+    if (isCup) {
+      amtEl.value = 1;
+    } else if (u === 'pza' && (Number(amtEl.value) === 50 || Number(amtEl.value) === 100)) {
+      amtEl.value = 1;
+    } else if ((u === 'g' || u === 'ml') && Number(amtEl.value) === 1) {
+      amtEl.value = 100;
+    }
+  });
+
+  builderForm.addEventListener('submit', e => {
+    e.preventDefault();
+    const name = builderForm.elements.bIngName.value.trim();
+    const amount = Math.max(0, Number(builderForm.elements.bIngAmount.value) || 0);
+    const unit = builderForm.elements.bIngUnit.value;
+    if (!name) return;
+
+    const match = findCatalogByName(name);
+    if (match) {
+      builderDraft.ingredients.push({
+        id: uid('ing'),
+        catalogId: match.id,
+        name: match.name,
+        amount,
+        unit,
+        baseUnit: match.unit,
+        cupGrams: match.cupGrams || (match.unit === 'ml' ? 240 : 150),
+        measure: '',
+        kcal100: match.kcal,
+        p100: match.p,
+        c100: match.c,
+        g100: match.g
+      });
+      builderForm.elements.bIngName.value = '';
+      renderDishBuilder();
+    } else {
+      const baseUnit = unit === 'pza' ? 'por pieza' : `por cada 100 ${unit}`;
+      openModal({
+        title: `Nuevo alimento: ${name}`,
+        bodyHtml: `
+          <p style="margin-top:0;font-size:0.84rem;color:var(--text-muted);">
+            "${escHtml(name)}" no está en el catálogo. Ingresa sus calorías y macros <strong>${baseUnit}</strong> o búscalo en línea.
+          </p>
+          <div class="form-grid">
+            <div class="form-field"><label>Calorías (${baseUnit})</label><input type="number" id="bnKcal" min="0" step="any" value="100" /></div>
+            <div class="form-field"><label>Proteínas g (${baseUnit})</label><input type="number" id="bnP" min="0" step="any" value="0" /></div>
+            <div class="form-field"><label>Carbohidratos g (${baseUnit})</label><input type="number" id="bnC" min="0" step="any" value="0" /></div>
+            <div class="form-field"><label>Grasas g (${baseUnit})</label><input type="number" id="bnG" min="0" step="any" value="0" /></div>
+          </div>
+        `,
+        footerHtml: `
+          <button class="btn btn-soft" id="bnOnline" style="margin-right:auto;">🌐 Buscar en línea</button>
+          <button class="btn btn-ghost" id="bnCancel">Cancelar</button>
+          <button class="btn btn-primary" id="bnSave">Agregar</button>
+        `,
+        onOpen: (body, footer) => {
+          footer.querySelector('#bnCancel').addEventListener('click', closeModal);
+          footer.querySelector('#bnOnline').addEventListener('click', () => {
+            openOnlineFoodSearchModal({
+              title: `Buscar en línea: ${name}`,
+              initialQuery: name,
+              showQty: true,
+              defaultQty: amount || 100,
+              onSelect: (food, qty) => {
+                const catItem = upsertCatalogItem({ name: food.displayName, unit: food.unit, kcal: food.kcal, p: food.p, c: food.c, g: food.g, category: food.sourceLabel });
+                builderDraft.ingredients.push({
+                  id: uid('ing'),
+                  catalogId: catItem.id,
+                  name: food.displayName,
+                  amount: qty,
+                  unit: food.unit,
+                  measure: food.brand || '',
+                  kcal100: food.kcal,
+                  p100: food.p,
+                  c100: food.c,
+                  g100: food.g
+                });
+                saveState();
+                builderForm.elements.bIngName.value = '';
+                renderDishBuilder();
+                closeModal();
+              }
+            });
+          });
+          footer.querySelector('#bnSave').addEventListener('click', () => {
+            const kcal = Math.max(0, Number(body.querySelector('#bnKcal').value) || 0);
+            const p = Math.max(0, Number(body.querySelector('#bnP').value) || 0);
+            const c = Math.max(0, Number(body.querySelector('#bnC').value) || 0);
+            const g = Math.max(0, Number(body.querySelector('#bnG').value) || 0);
+            const catItem = upsertCatalogItem({ name, unit, kcal, p, c, g, category: 'Personalizados' });
+            builderDraft.ingredients.push({
+              id: uid('ing'),
+              catalogId: catItem.id,
+              name,
+              amount,
+              unit,
+              measure: '',
+              kcal100: kcal,
+              p100: p,
+              c100: c,
+              g100: g
+            });
+            saveState();
+            builderForm.elements.bIngName.value = '';
+            renderDishBuilder();
+            closeModal();
+          });
+        }
+      });
+    }
+  });
+
+  document.getElementById('btnBuilderOnlineIng').addEventListener('click', () => {
+    const q = builderForm.elements.bIngName.value.trim();
+    const qtyDef = Math.max(1, Number(builderForm.elements.bIngAmount.value) || 100);
+    openOnlineFoodSearchModal({
+      title: 'Buscar ingrediente en línea para tu platillo',
+      initialQuery: q,
+      showQty: true,
+      defaultQty: qtyDef,
+      onSelect: (food, qty) => {
+        const catItem = upsertCatalogItem({
+          name: food.displayName,
+          unit: food.unit,
+          kcal: food.kcal,
+          p: food.p,
+          c: food.c,
+          g: food.g,
+          category: food.sourceLabel
+        });
+        builderDraft.ingredients.push({
+          id: uid('ing'),
+          catalogId: catItem.id,
+          name: food.displayName,
+          amount: qty,
+          unit: food.unit,
+          measure: food.brand || '',
+          kcal100: food.kcal,
+          p100: food.p,
+          c100: food.c,
+          g100: food.g
+        });
+        saveState();
+        builderForm.elements.bIngName.value = '';
+        renderDishBuilder();
+        closeModal();
+        showToast(`Ingrediente agregado: ${food.displayName}`);
+      }
+    });
+  });
+
+  document.getElementById('btnBuilderClear').addEventListener('click', () => {
+    builderDraft = createEmptyBuilderDraft();
+    renderDishBuilder();
+  });
+
+  document.getElementById('btnBuilderCopyText').addEventListener('click', () => {
+    const tempDish = {
+      name: document.getElementById('bDishName').value.trim() || 'Platillo sin título',
+      servings: 1,
+      note: document.getElementById('bDishNote').value.trim(),
+      ingredients: builderDraft.ingredients
+    };
+    copyTextToClipboard(formatDishAsText(tempDish), `Platillo copiado: ${tempDish.name}`);
+  });
+
+  // --------------------------------------------------------------------------
+  // Copiar Texto de Platillos, Tiempos de Comida y Menús (para otras apps / IA)
+  // --------------------------------------------------------------------------
+  function copyTextToClipboard(text, successMsg = 'Texto copiado al portapapeles') {
+    const fallback = () => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(successMsg);
+      } catch (e) {
+        showToast('No se pudo copiar automáticamente');
+      }
+      ta.remove();
+    };
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => showToast(successMsg), fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function formatDishAsText(dish, indent = '') {
+    const dt = calcDish(dish);
+    const mult = Number(dish.servings) || 1;
+    const servTxt = mult !== 1 ? ` (${mult}×)` : '';
+    const lines = [
+      `${indent}${dish.name}${servTxt} — ${fmt(dt.kcal)} kcal (P: ${fmt(dt.p, 1)} g | C: ${fmt(dt.c, 1)} g | G: ${fmt(dt.g, 1)} g)`
+    ];
+    if (dish.note) {
+      lines.push(`${indent}  Nota: ${dish.note}`);
+    }
+    (dish.ingredients || []).forEach(ing => {
+      const it = calcIngredient(ing, mult);
+      const qtyTotal = Number(((Number(ing.amount) || 0) * mult).toFixed(1));
+      const unitLbl = getUnitLabel(ing.unit);
+      const meas = ing.measure ? `, ${ing.measure}` : '';
+      if (isCupUnit(ing.unit)) {
+        const grams = Math.round(qtyTotal * CUP_UNIT_FACTORS[ing.unit] * getCupGrams(ing));
+        const cupText = mult === 1 ? unitLbl : `${mult} × ${unitLbl}`;
+        lines.push(`${indent}  - ${ing.name}: ${cupText} (~${grams} ${getIngredientBaseUnit(ing)})${meas} (${fmt(it.kcal)} kcal)`);
+      } else {
+        lines.push(`${indent}  - ${ing.name}: ${qtyTotal} ${unitLbl}${meas} (${fmt(it.kcal)} kcal)`);
+      }
+    });
+    return lines.join('\n');
+  }
+
+  function formatMealAsText(meal, menuTitle = '') {
+    const mt = calcMeal(meal);
+    const headerPrefix = menuTitle ? `${menuTitle} — ` : '';
+    const timeTxt = meal.time ? ` (${meal.time})` : '';
+    const lines = [
+      `${headerPrefix}${meal.name}${timeTxt}: ${fmt(mt.kcal)} kcal (P: ${fmt(mt.p, 1)} g | C: ${fmt(mt.c, 1)} g | G: ${fmt(mt.g, 1)} g)`
+    ];
+    const activeDishes = meal.dishes.filter(d => d.enabled);
+    if (!activeDishes.length) {
+      lines.push('  (Sin platillos activos)');
+    } else {
+      activeDishes.forEach(d => {
+        lines.push(formatDishAsText(d, '  • '));
+      });
+    }
+    return lines.join('\n');
+  }
+
+  function formatMenuAsText(menu) {
+    const totals = calcMenu(menu);
+    const pKcal = totals.p * 4;
+    const cKcal = totals.c * 4;
+    const gKcal = totals.g * 9;
+    const sum = pKcal + cKcal + gKcal || 1;
+    const pPct = Math.round((pKcal / sum) * 100);
+    const cPct = Math.round((cKcal / sum) * 100);
+    const gPct = Math.max(0, 100 - pPct - cPct);
+
+    const lines = [
+      `=== ${menu.title.toUpperCase()} ===`,
+      `Total diario: ${fmt(totals.kcal)} kcal (Meta: ${fmt(state.kcalGoal)} kcal)`,
+      `Macros: Proteínas ${fmt(totals.p, 1)} g (${pPct}%) | Carbohidratos ${fmt(totals.c, 1)} g (${cPct}%) | Grasas ${fmt(totals.g, 1)} g (${gPct}%)`,
+      ''
+    ];
+    menu.meals.forEach(meal => {
+      lines.push(formatMealAsText(meal));
+      lines.push('');
+    });
+    return lines.join('\n').trim();
+  }
+
+  function openCopyPromptModal() {
+    const activeMenu = getActiveMenu();
+    const presets = [
+      { label: 'Solo el texto (sin pregunta)', text: '' },
+      { label: 'Analizar y mejorar', text: 'Analiza este plan alimenticio y dime cómo puedo mejorarlo (calorías, proteína y saciedad):' },
+      { label: 'Bajar ~250 kcal', text: '¿Qué sustituciones prácticas puedo hacer en este menú para reducir unas 250 kcal sin perder proteína?' },
+      { label: 'Más proteína', text: '¿Cómo puedo aumentar la proteína de este menú con opciones fáciles de conseguir en México?' },
+      { label: 'Alternativas equivalentes', text: 'Dame opciones equivalentes en calorías para sustituir algunos de estos platillos:' }
+    ];
+
+    openModal({
+      title: 'Copiar menú / platillos para otras apps o consultar',
+      wide: true,
+      bodyHtml: `
+        <div class="form-grid" style="margin-bottom:12px;">
+          <div class="form-field">
+            <label for="cpScope">¿Qué deseas copiar?</label>
+            <select id="cpScope">
+              <option value="active_menu">Menú actual (${escHtml(activeMenu.title)})</option>
+              <option value="all_menus">Todos mis menús (${state.menus.length})</option>
+              ${activeMenu.meals
+                .map(ml => `<option value="meal:${ml.id}">Solo ${escHtml(ml.name)} (${escHtml(activeMenu.shortTitle)})</option>`)
+                .join('')}
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="cpQuestion">Pregunta opcional arriba del texto</label>
+            <input type="text" id="cpQuestion" placeholder="Escribe tu pregunta o deja vacío..." />
+          </div>
+        </div>
+
+        <div class="copy-presets" id="cpPresets">
+          ${presets
+            .map((p, idx) => `<button type="button" class="source-pill ${idx === 0 ? 'active' : ''}" data-preset-idx="${idx}">${escHtml(p.label)}</button>`)
+            .join('')}
+        </div>
+
+        <div class="form-field">
+          <label for="cpPreview">Vista previa (editable antes de copiar)</label>
+          <textarea id="cpPreview" class="copy-preview-box"></textarea>
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn btn-ghost" id="cpClose">Cerrar</button>
+        <button class="btn btn-primary" id="cpCopyBtn">📋 Copiar texto al portapapeles</button>
+      `,
+      onOpen: (body, footer) => {
+        const scopeSel = body.querySelector('#cpScope');
+        const qInput = body.querySelector('#cpQuestion');
+        const preview = body.querySelector('#cpPreview');
+
+        function buildText() {
+          const scope = scopeSel.value;
+          let content = '';
+          if (scope === 'active_menu') {
+            content = formatMenuAsText(activeMenu);
+          } else if (scope === 'all_menus') {
+            content = state.menus.map(m => formatMenuAsText(m)).join('\n\n------------------------------\n\n');
+          } else if (scope.startsWith('meal:')) {
+            const mealId = scope.slice(5);
+            const meal = activeMenu.meals.find(m => m.id === mealId);
+            if (meal) content = formatMealAsText(meal, activeMenu.title);
+          }
+          const q = qInput.value.trim();
+          preview.value = q ? `${q}\n\n${content}` : content;
+        }
+
+        body.querySelectorAll('#cpPresets button').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const preset = presets[Number(btn.dataset.presetIdx)];
+            qInput.value = preset.text;
+            body.querySelectorAll('#cpPresets button').forEach(b => b.classList.toggle('active', b === btn));
+            buildText();
+          });
+        });
+
+        scopeSel.addEventListener('change', buildText);
+        qInput.addEventListener('input', buildText);
+        buildText();
+
+        footer.querySelector('#cpClose').addEventListener('click', closeModal);
+        footer.querySelector('#cpCopyBtn').addEventListener('click', () => {
+          copyTextToClipboard(preview.value, 'Texto copiado — listo para pegar en cualquier app');
+        });
+      }
+    });
+  }
+
+  document.getElementById('btnCopyMenuQuick').addEventListener('click', () => {
+    const menu = getActiveMenu();
+    copyTextToClipboard(formatMenuAsText(menu), `${menu.title} copiado al portapapeles`);
+  });
+
+  document.getElementById('btnCopyPromptModal').addEventListener('click', openCopyPromptModal);
+
+  document.getElementById('btnBuilderSave').addEventListener('click', () => {
+    saveBuilderDish();
+  });
+
+  document.getElementById('btnBuilderSaveAndAdd').addEventListener('click', () => {
+    const saved = saveBuilderDish();
+    if (saved) openAddDishToMenuModal(saved, saved.category);
+  });
+
+  document.getElementById('librarySearchInput').addEventListener('input', e => {
+    librarySearch = e.target.value;
+    renderDishesLibrary();
+  });
+
+  document.querySelectorAll('#libraryFilterPills .source-pill').forEach(pill => {
+    pill.addEventListener('click', () => {
+      libraryFilter = pill.dataset.libFilter;
+      document.querySelectorAll('#libraryFilterPills .source-pill').forEach(p =>
+        p.classList.toggle('active', p === pill)
+      );
+      renderDishesLibrary();
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // Initial Render
+  // --------------------------------------------------------------------------
+  function renderAll() {
+    refreshFoodDatalist();
+    updateCustomDishesBadge();
+    renderDayTabs();
+    if (activeView === 'dishes') {
+      renderDishBuilder();
+      renderDishesLibrary();
+    } else {
+      updateDashboard();
+      renderMeals();
+    }
+  }
+
+  renderAll();
+})();
