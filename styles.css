@@ -2451,7 +2451,52 @@ button, input, select, textarea {
   }
 
   .container {
-    padding: 14px 14px 64px;
+    padding: 12px 10px 64px;
+  }
+
+  .dashboard-card {
+    padding: 14px 14px 12px;
+    border-radius: 14px;
+  }
+
+  .meal-section {
+    padding: 12px 10px;
+    border-radius: 14px;
+  }
+
+  .meal-header {
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    gap: 8px;
+  }
+
+  .dish-header {
+    padding: 10px 11px;
+    gap: 8px;
+  }
+
+  .dish-emoji {
+    width: 30px;
+    height: 30px;
+    font-size: 1.05rem;
+    border-radius: 8px;
+  }
+
+  .dish-name-input {
+    font-size: 0.94rem;
+    padding: 2px 4px;
+    max-width: none;
+  }
+
+  .dish-controls {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .dish-note {
+    padding: 6px 11px;
+    font-size: 0.76rem;
   }
 
   .dash-main {
@@ -2475,19 +2520,133 @@ button, input, select, textarea {
     display: none;
   }
 
-  .ingredients-table, .ingredients-table tbody, .ingredients-table tr, .ingredients-table td {
+  .ingredients-table, .ingredients-table tbody {
     display: block;
     width: 100%;
   }
 
-  .ingredients-table tr {
+  .ingredients-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-rows: auto auto;
+    column-gap: 6px;
+    row-gap: 5px;
+    align-items: center;
     padding: 8px 10px;
     border-bottom: 1px solid var(--border);
   }
 
-  .ingredients-table td {
-    padding: 3px 0;
+  .ingredients-table tbody tr:last-child {
     border-bottom: none;
+  }
+
+  .ingredients-table td {
+    display: block;
+    width: auto !important;
+    min-width: 0 !important;
+    padding: 0;
+    border-bottom: none;
+  }
+
+  .ingredients-table td[colspan] {
+    grid-column: 1 / -1;
+    padding: 10px 4px;
+  }
+
+  /* Fila 1: Nombre (izq) | Kcal+Macros (der) | Botón × (der) */
+  .ingredients-table td:nth-child(1) {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .ingredients-table td:nth-child(4) {
+    grid-column: 2;
+    grid-row: 1;
+    text-align: right;
+  }
+
+  .ingredients-table td:nth-child(5) {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  /* Fila 2: Cantidad/Unidad (izq) | Referencia kcal (der) */
+  .ingredients-table td:nth-child(2) {
+    grid-column: 1 / 2;
+    grid-row: 2;
+  }
+
+  .ingredients-table td:nth-child(3) {
+    grid-column: 2 / 4;
+    grid-row: 2;
+    justify-self: end;
+  }
+
+  .ing-name-input {
+    padding: 1px 2px;
+    font-size: 0.86rem;
+    line-height: 1.25;
+  }
+
+  .ing-measure-input {
+    padding: 0 2px;
+    font-size: 0.72rem;
+    line-height: 1.2;
+  }
+
+  .ing-kcal-val {
+    font-size: 0.84rem;
+    line-height: 1.15;
+  }
+
+  .ing-macros-val {
+    font-size: 0.67rem;
+    line-height: 1.15;
+  }
+
+  .qty-btn,
+  .cup-stepper .qty-btn {
+    width: 24px;
+    height: 27px;
+  }
+
+  .qty-input {
+    width: 48px;
+    height: 27px;
+    font-size: 0.81rem;
+  }
+
+  .unit-select {
+    height: 29px;
+    font-size: 0.75rem;
+    padding: 0 4px;
+    margin-left: 4px;
+  }
+
+  .cup-stepper .unit-select {
+    height: 27px;
+    padding: 0 5px;
+    font-size: 0.76rem;
+  }
+
+  .cup-equiv-tag {
+    margin-left: 4px;
+    font-size: 0.69rem;
+  }
+
+  .kcal100-btn {
+    font-size: 0.7rem;
+    padding: 3px 6px;
+  }
+
+  .ingredients-table td:nth-child(5) .icon-btn-sm {
+    width: 24px;
+    height: 24px;
+    font-size: 0.85rem;
+  }
+
+  .dish-footer {
+    padding: 8px 10px;
   }
 
   .compare-row {
