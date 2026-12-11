@@ -4602,17 +4602,20 @@
   async function openGistHistoryModal() {
     if (!cloudConfig.token || !cloudConfig.gistId) return;
     const revWebUrl = `https://gist.github.com/${encodeURIComponent(cloudConfig.username || 'me')}/${encodeURIComponent(cloudConfig.gistId)}/revisions`;
+    const allSecretUrl = `https://gist.github.com/${encodeURIComponent(cloudConfig.username || 'me')}/secret`;
 
     openModal({
-      title: '🕰️ Historial de respaldos en tu GitHub Gist',
+      title: '🕰️ Historial y recuperación de respaldos en GitHub',
       wide: true,
       bodyHtml: `
         <p style="margin-top:0;font-size:0.84rem;color:var(--text-muted);">
-          GitHub guarda cada versión anterior de tus menús automáticamente. Aquí puedes inspeccionar y recuperar cualquier versión previa (como un menú borrado o sobrescrito).
-          <a class="ref-link" href="${escHtml(revWebUrl)}" target="_blank" rel="noopener noreferrer">Ver en GitHub ↗</a>
+          Buscando en todas las versiones anteriores y Gists privados de tu cuenta
+          (<a class="ref-link" href="${escHtml(revWebUrl)}" target="_blank" rel="noopener noreferrer">Ver revisiones ↗</a> ·
+          <a class="ref-link" href="${escHtml(allSecretUrl)}" target="_blank" rel="noopener noreferrer">Ver todos mis Gists privados ↗</a>).
         </p>
+        <div id="gistFoundBanner" class="hidden" style="margin-bottom:12px;"></div>
         <div id="gistHistoryList" class="online-results">
-          <div class="online-status"><span class="spinner"></span>Cargando historial de versiones...</div>
+          <div class="online-status"><span class="spinner"></span>Buscando versiones anteriores y otros Gists en tu cuenta...</div>
         </div>
       `,
       footerHtml: `
@@ -4623,98 +4626,184 @@
         footer.querySelector('#ghClose').addEventListener('click', closeModal);
         footer.querySelector('#ghBack').addEventListener('click', openCloudSyncModal);
         const listEl = body.querySelector('#gistHistoryList');
+        const bannerEl = body.querySelector('#gistFoundBanner');
+
+        async function restoreSnapshot(snapState, sourceGistId) {
+          const menuNames = (snapState.menus || []).map(m => m.shortTitle || m.title).join(', ');
+          if (
+            !confirm(
+              `¿Recuperar esta versión con ${snapState.menus.length} menús (${menuNames}) y ${(snapState.customDishes || []).length} platillos creados, y sincronizarla en todos tus dispositivos?`
+            )
+          ) {
+            return false;
+          }
+          const restored = clone(snapState);
+          restored.updatedAt = Date.now();
+          applyRemoteState(restored, restored.updatedAt);
+          if (sourceGistId && sourceGistId !== cloudConfig.gistId) {
+            cloudConfig.gistId = sourceGistId;
+          }
+          await pushStateToGist(cloudConfig.token, cloudConfig.gistId);
+          cloudConfig.lastSyncAt = Date.now();
+          cloudConfig.lastKnownRemoteAt = restored.updatedAt;
+          cloudState = 'synced';
+          saveCloudConfig();
+          updateCloudUiIndicator();
+          closeModal();
+          showToast(`🕰️ Versión recuperada (${restored.menus.length} menús) y subida a la nube`);
+          return true;
+        }
 
         try {
-          const commits = await githubApi(
-            `/gists/${encodeURIComponent(cloudConfig.gistId)}/commits?per_page=20`,
-            { token: cloudConfig.token }
+          // 1. Buscar TODOS los Gists de la cuenta que contengan plan-nutricional-sync.json
+          const allGists = await githubApi('/gists?per_page=100', { token: cloudConfig.token });
+          const matchingGists = (Array.isArray(allGists) ? allGists : []).filter(
+            g => g.files && g.files[GIST_FILENAME]
           );
-          if (!Array.isArray(commits) || !commits.length) {
-            listEl.innerHTML = `<div class="online-status">No se encontraron versiones anteriores.</div>`;
+          if (!matchingGists.some(g => g.id === cloudConfig.gistId)) {
+            matchingGists.unshift({ id: cloudConfig.gistId });
+          }
+
+          // 2. Traer hasta 50 commits por cada Gist encontrado
+          const entries = [];
+          for (const g of matchingGists) {
+            try {
+              const commits = await githubApi(
+                `/gists/${encodeURIComponent(g.id)}/commits?per_page=50`,
+                { token: cloudConfig.token }
+              );
+              if (Array.isArray(commits)) {
+                commits.forEach((c, i) => {
+                  entries.push({
+                    gistId: g.id,
+                    isOtherGist: g.id !== cloudConfig.gistId,
+                    sha: c.version,
+                    committedAt: c.committed_at,
+                    idxInGist: i
+                  });
+                });
+              }
+            } catch (e) {}
+          }
+
+          entries.sort((a, b) => Date.parse(b.committedAt || 0) - Date.parse(a.committedAt || 0));
+
+          if (!entries.length) {
+            listEl.innerHTML = `<div class="online-status">No se encontraron versiones anteriores en tu GitHub Gist.</div>`;
             return;
           }
 
-          listEl.innerHTML = commits
-            .map((c, idx) => {
-              const dt = c.committed_at ? new Date(c.committed_at).toLocaleString('es-MX') : 'Fecha desconocida';
-              const shaShort = String(c.version || '').slice(0, 7);
+          const snapshotsCache = new Map();
+
+          listEl.innerHTML = entries
+            .map((e, idx) => {
+              const key = `${e.gistId}_${e.sha}`;
+              const dt = e.committedAt ? new Date(e.committedAt).toLocaleString('es-MX') : 'Fecha desconocida';
+              const shaShort = String(e.sha || '').slice(0, 7);
               return `
-                <div class="online-card" data-rev-card="${escHtml(c.version)}">
+                <div class="online-card" data-rev-card="${escHtml(key)}">
                   <div class="online-card-info">
                     <div class="online-card-title">
-                      <span>${idx === 0 ? 'Versión actual' : `Versión anterior #${idx}`}</span>
+                      <span>${idx === 0 && !e.isOtherGist ? 'Versión actual' : `Respaldo #${idx + 1}`}</span>
                       <span class="badge-cat">${escHtml(dt)}</span>
+                      ${e.isOtherGist ? `<span class="badge-custom">Otro Gist (${escHtml(e.gistId.slice(0, 6))})</span>` : ''}
                       <span class="badge-cat"><code>${escHtml(shaShort)}</code></span>
                     </div>
-                    <div class="online-card-brand" data-rev-preview="${escHtml(c.version)}">Haz clic en "Ver menús" para inspeccionar qué contenía esta versión.</div>
+                    <div class="online-card-brand" data-rev-preview="${escHtml(key)}">Analizando...</div>
                   </div>
                   <div class="online-card-actions">
-                    <button type="button" class="btn btn-ghost btn-xs" data-rev-inspect="${escHtml(c.version)}">👁️ Ver menús</button>
-                    <button type="button" class="btn btn-primary btn-xs" data-rev-restore="${escHtml(c.version)}">↺ Recuperar</button>
+                    <button type="button" class="btn btn-primary btn-xs" data-rev-restore="${escHtml(key)}">↺ Recuperar</button>
                   </div>
                 </div>
               `;
             })
             .join('');
 
-          const loadPreview = async sha => {
-            const prevEl = listEl.querySelector(`[data-rev-preview="${sha}"]`);
-            if (prevEl) prevEl.textContent = 'Leyendo menús...';
+          const loadPreview = async e => {
+            const key = `${e.gistId}_${e.sha}`;
+            const prevEl = listEl.querySelector(`[data-rev-preview="${key}"]`);
             try {
-              const snap = await fetchRemoteGistState(cloudConfig.token, cloudConfig.gistId, sha);
-              const menuNames = (snap.state.menus || []).map(m => `${m.shortTitle || m.title}`).join(', ');
+              const snap = await fetchRemoteGistState(cloudConfig.token, e.gistId, e.sha);
+              snapshotsCache.set(key, { snap, entry: e });
+              const menuNames = (snap.state.menus || []).map(m => m.shortTitle || m.title).join(', ');
               const dishesCount = (snap.state.customDishes || []).length;
+              const hasExtra = (snap.state.menus || []).length > 5 || dishesCount > 0;
               if (prevEl) {
-                prevEl.innerHTML = `<strong style="color:var(--primary-text);">${snap.state.menus.length} menús:</strong> ${escHtml(menuNames)} · <strong>${dishesCount}</strong> platillos en Mis Platillos`;
+                prevEl.innerHTML = `<strong style="color:${hasExtra ? 'var(--primary-text)' : 'var(--text)'};">${snap.state.menus.length} menús:</strong> ${escHtml(menuNames)} · <strong>${dishesCount}</strong> platillos creados`;
               }
-            } catch (e) {
-              if (prevEl) prevEl.textContent = `No se pudo leer esta versión (${e.message})`;
+              return { key, snap, entry: e, hasExtra };
+            } catch (err) {
+              if (prevEl) prevEl.textContent = `No se pudo leer (${err.message})`;
+              return null;
             }
           };
 
-          listEl.querySelectorAll('[data-rev-inspect]').forEach(btn => {
-            btn.addEventListener('click', async () => {
-              btn.disabled = true;
-              await loadPreview(btn.dataset.revInspect);
-              btn.disabled = false;
-            });
-          });
-
-          // Cargar automáticamente el resumen de las últimas 8 versiones para ubicar menús al instante
-          Promise.all(commits.slice(0, 8).map(c => loadPreview(c.version)));
-
           listEl.querySelectorAll('[data-rev-restore]').forEach(btn => {
             btn.addEventListener('click', async () => {
-              const sha = btn.dataset.revRestore;
+              const key = btn.dataset.revRestore;
+              const cached = snapshotsCache.get(key);
               btn.disabled = true;
               try {
-                const snap = await fetchRemoteGistState(cloudConfig.token, cloudConfig.gistId, sha);
-                const menuNames = (snap.state.menus || []).map(m => m.shortTitle || m.title).join(', ');
-                if (
-                  !confirm(
-                    `¿Recuperar esta versión con ${snap.state.menus.length} menús (${menuNames}) y subirla como versión actual en la nube?`
-                  )
-                ) {
-                  btn.disabled = false;
-                  return;
+                let snap = cached && cached.snap;
+                let entry = cached && cached.entry;
+                if (!snap) {
+                  entry = entries.find(x => `${x.gistId}_${x.sha}` === key);
+                  snap = await fetchRemoteGistState(cloudConfig.token, entry.gistId, entry.sha);
                 }
-                const restored = snap.state;
-                restored.updatedAt = Date.now();
-                applyRemoteState(restored, restored.updatedAt);
-                await pushStateToGist(cloudConfig.token, cloudConfig.gistId);
-                cloudConfig.lastSyncAt = Date.now();
-                cloudConfig.lastKnownRemoteAt = restored.updatedAt;
-                cloudState = 'synced';
-                saveCloudConfig();
-                updateCloudUiIndicator();
-                closeModal();
-                showToast(`🕰️ Versión recuperada (${restored.menus.length} menús) y sincronizada`);
-              } catch (e) {
+                const ok = await restoreSnapshot(snap.state, entry.gistId);
+                if (!ok) btn.disabled = false;
+              } catch (err) {
                 btn.disabled = false;
-                showToast(`Error al recuperar: ${e.message}`);
+                showToast(`Error: ${err.message}`);
               }
             });
           });
+
+          // Escanear automáticamente las versiones en lotes de 5 para encontrar menús extra / platillos
+          let bestExtra = null;
+          for (let i = 0; i < entries.length; i += 5) {
+            const batch = entries.slice(i, i + 5);
+            const results = await Promise.all(batch.map(loadPreview));
+            if (!bestExtra) {
+              bestExtra = results.find(r => r && r.hasExtra) || null;
+              if (bestExtra) {
+                const st = bestExtra.snap.state;
+                const names = st.menus.map(m => m.shortTitle || m.title).join(', ');
+                const dt = bestExtra.entry.committedAt
+                  ? new Date(bestExtra.entry.committedAt).toLocaleString('es-MX')
+                  : '';
+                bannerEl.classList.remove('hidden');
+                bannerEl.innerHTML = `
+                  <div class="calc-result-box" style="margin-top:0;">
+                    <div>
+                      <strong>✅ ¡Respaldo encontrado! (${escHtml(dt)})</strong>
+                      <div style="margin-top:2px;"><b>${st.menus.length} menús:</b> ${escHtml(names)} · <b>${(st.customDishes || []).length}</b> platillos</div>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-sm" id="btnQuickRecoverBest">↺ Recuperar este respaldo</button>
+                  </div>
+                `;
+                bannerEl.querySelector('#btnQuickRecoverBest').addEventListener('click', async bEv => {
+                  bEv.currentTarget.disabled = true;
+                  try {
+                    const ok = await restoreSnapshot(st, bestExtra.entry.gistId);
+                    if (!ok) bEv.currentTarget.disabled = false;
+                  } catch (err) {
+                    bEv.currentTarget.disabled = false;
+                    showToast(`Error: ${err.message}`);
+                  }
+                });
+              }
+            }
+          }
+
+          if (!bestExtra) {
+            bannerEl.classList.remove('hidden');
+            bannerEl.innerHTML = `
+              <div class="ref-box">
+                <span>ℹ️ Ninguna de las ${entries.length} versiones encontradas en tu cuenta de GitHub tiene más de 5 menús. Si creaste el menú en otro navegador (ej. Safari vs Chrome o en <code>localhost</code>), entra a ese navegador y dale <b>☁️ Nube → ⬆️ Subir esta PC</b>.</span>
+              </div>
+            `;
+          }
         } catch (err) {
           listEl.innerHTML = `<div class="online-status">No se pudo cargar el historial (${escHtml(err.message)}).</div>`;
         }
