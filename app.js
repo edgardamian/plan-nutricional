@@ -491,7 +491,7 @@
     wrap.querySelectorAll('.day-tab[data-menu-id]').forEach(btn => {
       btn.addEventListener('click', () => {
         state.activeMenuId = btn.dataset.menuId;
-        saveState();
+        saveState({ skipCloud: true, skipTimestamp: true });
         setActiveView('menus');
       });
     });
@@ -4324,12 +4324,13 @@
             gistId: String(parsed.gistId || ''),
             username: String(parsed.username || ''),
             autoSync: parsed.autoSync !== false,
-            lastSyncAt: Number(parsed.lastSyncAt) || 0
+            lastSyncAt: Number(parsed.lastSyncAt) || 0,
+            lastKnownRemoteAt: Number(parsed.lastKnownRemoteAt) || 0
           };
         }
       }
     } catch (e) {}
-    return { token: '', gistId: '', username: '', autoSync: true, lastSyncAt: 0 };
+    return { token: '', gistId: '', username: '', autoSync: true, lastSyncAt: 0, lastKnownRemoteAt: 0 };
   }
 
   function saveCloudConfig() {
@@ -4403,8 +4404,11 @@
     return gists.find(g => g.files && g.files[GIST_FILENAME]) || null;
   }
 
-  async function fetchRemoteGistState(token, gistId) {
-    const gist = await githubApi(`/gists/${encodeURIComponent(gistId)}`, { token });
+  async function fetchRemoteGistState(token, gistId, revisionSha = '') {
+    const path = revisionSha
+      ? `/gists/${encodeURIComponent(gistId)}/${encodeURIComponent(revisionSha)}`
+      : `/gists/${encodeURIComponent(gistId)}`;
+    const gist = await githubApi(path, { token });
     const file = gist.files && gist.files[GIST_FILENAME];
     if (!file) throw new Error(`El Gist no contiene ${GIST_FILENAME}`);
 
@@ -4518,8 +4522,23 @@
     cloudPushTimer = setTimeout(async () => {
       cloudPushTimer = null;
       try {
+        // Protección anti-sobrescritura: si otro dispositivo subió algo más reciente, combinar antes de subir
+        try {
+          const remote = await fetchRemoteGistState(cloudConfig.token, cloudConfig.gistId);
+          if (
+            remote.updatedAt > 0 &&
+            cloudConfig.lastKnownRemoteAt > 0 &&
+            remote.updatedAt > cloudConfig.lastKnownRemoteAt + 1000
+          ) {
+            const merged = mergeStates(state, remote.state);
+            applyRemoteState(merged, merged.updatedAt);
+          }
+        } catch (checkErr) {
+          // Continuar con push si el Gist es nuevo
+        }
         await pushStateToGist(cloudConfig.token, cloudConfig.gistId);
         cloudConfig.lastSyncAt = Date.now();
+        cloudConfig.lastKnownRemoteAt = state.updatedAt || cloudConfig.lastSyncAt;
         cloudState = 'synced';
         cloudLastError = '';
         saveCloudConfig();
@@ -4548,6 +4567,7 @@
       if (remoteTs > localTs + 1000) {
         applyRemoteState(remote.state, remoteTs);
         cloudConfig.lastSyncAt = Date.now();
+        cloudConfig.lastKnownRemoteAt = remoteTs;
         cloudState = 'synced';
         cloudLastError = '';
         saveCloudConfig();
@@ -4556,6 +4576,7 @@
       } else if (localTs > remoteTs + 1000) {
         await pushStateToGist(cloudConfig.token, cloudConfig.gistId);
         cloudConfig.lastSyncAt = Date.now();
+        cloudConfig.lastKnownRemoteAt = state.updatedAt || Date.now();
         cloudState = 'synced';
         cloudLastError = '';
         saveCloudConfig();
@@ -4563,6 +4584,7 @@
         if (!silent) showToast('☁️ Cambios locales subidos a la nube');
       } else {
         cloudConfig.lastSyncAt = Date.now();
+        cloudConfig.lastKnownRemoteAt = remoteTs || localTs;
         cloudState = 'synced';
         cloudLastError = '';
         saveCloudConfig();
@@ -4575,6 +4597,124 @@
       updateCloudUiIndicator();
       if (!silent) showToast(`Error de nube: ${cloudLastError}`);
     }
+  }
+
+  async function openGistHistoryModal() {
+    if (!cloudConfig.token || !cloudConfig.gistId) return;
+    const revWebUrl = `https://gist.github.com/${encodeURIComponent(cloudConfig.username || 'me')}/${encodeURIComponent(cloudConfig.gistId)}/revisions`;
+
+    openModal({
+      title: '🕰️ Historial de respaldos en tu GitHub Gist',
+      wide: true,
+      bodyHtml: `
+        <p style="margin-top:0;font-size:0.84rem;color:var(--text-muted);">
+          GitHub guarda cada versión anterior de tus menús automáticamente. Aquí puedes inspeccionar y recuperar cualquier versión previa (como un menú borrado o sobrescrito).
+          <a class="ref-link" href="${escHtml(revWebUrl)}" target="_blank" rel="noopener noreferrer">Ver en GitHub ↗</a>
+        </p>
+        <div id="gistHistoryList" class="online-results">
+          <div class="online-status"><span class="spinner"></span>Cargando historial de versiones...</div>
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn btn-soft" id="ghBack" style="margin-right:auto;">← Volver a Nube</button>
+        <button class="btn btn-ghost" id="ghClose">Cerrar</button>
+      `,
+      onOpen: async (body, footer) => {
+        footer.querySelector('#ghClose').addEventListener('click', closeModal);
+        footer.querySelector('#ghBack').addEventListener('click', openCloudSyncModal);
+        const listEl = body.querySelector('#gistHistoryList');
+
+        try {
+          const commits = await githubApi(
+            `/gists/${encodeURIComponent(cloudConfig.gistId)}/commits?per_page=20`,
+            { token: cloudConfig.token }
+          );
+          if (!Array.isArray(commits) || !commits.length) {
+            listEl.innerHTML = `<div class="online-status">No se encontraron versiones anteriores.</div>`;
+            return;
+          }
+
+          listEl.innerHTML = commits
+            .map((c, idx) => {
+              const dt = c.committed_at ? new Date(c.committed_at).toLocaleString('es-MX') : 'Fecha desconocida';
+              const shaShort = String(c.version || '').slice(0, 7);
+              return `
+                <div class="online-card" data-rev-card="${escHtml(c.version)}">
+                  <div class="online-card-info">
+                    <div class="online-card-title">
+                      <span>${idx === 0 ? 'Versión actual' : `Versión anterior #${idx}`}</span>
+                      <span class="badge-cat">${escHtml(dt)}</span>
+                      <span class="badge-cat"><code>${escHtml(shaShort)}</code></span>
+                    </div>
+                    <div class="online-card-brand" data-rev-preview="${escHtml(c.version)}">Haz clic en "Ver menús" para inspeccionar qué contenía esta versión.</div>
+                  </div>
+                  <div class="online-card-actions">
+                    <button type="button" class="btn btn-ghost btn-xs" data-rev-inspect="${escHtml(c.version)}">👁️ Ver menús</button>
+                    <button type="button" class="btn btn-primary btn-xs" data-rev-restore="${escHtml(c.version)}">↺ Recuperar</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+
+          listEl.querySelectorAll('[data-rev-inspect]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+              const sha = btn.dataset.revInspect;
+              const prevEl = listEl.querySelector(`[data-rev-preview="${sha}"]`);
+              btn.disabled = true;
+              if (prevEl) prevEl.textContent = 'Cargando contenido...';
+              try {
+                const snap = await fetchRemoteGistState(cloudConfig.token, cloudConfig.gistId, sha);
+                const menuNames = (snap.state.menus || []).map(m => `${m.shortTitle || m.title}`).join(', ');
+                const dishesCount = (snap.state.customDishes || []).length;
+                if (prevEl) {
+                  prevEl.innerHTML = `<strong style="color:var(--primary-text);">${snap.state.menus.length} menús:</strong> ${escHtml(menuNames)} · <strong>${dishesCount}</strong> platillos en Mis Platillos`;
+                }
+              } catch (e) {
+                if (prevEl) prevEl.textContent = `No se pudo leer esta versión (${e.message})`;
+              } finally {
+                btn.disabled = false;
+              }
+            });
+          });
+
+          listEl.querySelectorAll('[data-rev-restore]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+              const sha = btn.dataset.revRestore;
+              btn.disabled = true;
+              try {
+                const snap = await fetchRemoteGistState(cloudConfig.token, cloudConfig.gistId, sha);
+                const menuNames = (snap.state.menus || []).map(m => m.shortTitle || m.title).join(', ');
+                if (
+                  !confirm(
+                    `¿Recuperar esta versión con ${snap.state.menus.length} menús (${menuNames}) y subirla como versión actual en la nube?`
+                  )
+                ) {
+                  btn.disabled = false;
+                  return;
+                }
+                const restored = snap.state;
+                restored.updatedAt = Date.now();
+                applyRemoteState(restored, restored.updatedAt);
+                await pushStateToGist(cloudConfig.token, cloudConfig.gistId);
+                cloudConfig.lastSyncAt = Date.now();
+                cloudConfig.lastKnownRemoteAt = restored.updatedAt;
+                cloudState = 'synced';
+                saveCloudConfig();
+                updateCloudUiIndicator();
+                closeModal();
+                showToast(`🕰️ Versión recuperada (${restored.menus.length} menús) y sincronizada`);
+              } catch (e) {
+                btn.disabled = false;
+                showToast(`Error al recuperar: ${e.message}`);
+              }
+            });
+          });
+        } catch (err) {
+          listEl.innerHTML = `<div class="online-status">No se pudo cargar el historial (${escHtml(err.message)}).</div>`;
+        }
+      }
+    });
   }
 
   function openCloudSyncModal() {
@@ -4615,6 +4755,7 @@
           <div class="cloud-actions-row">
             <button type="button" class="btn btn-primary" id="clSyncSmart">🔄 Sincronizar ahora</button>
             <button type="button" class="btn btn-soft" id="clMergeBoth" title="Conserva todos los menús y platillos de esta PC más los de la nube">🔀 Combinar ambos</button>
+            <button type="button" class="btn btn-soft" id="clHistory" title="Ver y recuperar versiones anteriores guardadas en tu GitHub Gist">🕰️ Historial / Recuperar</button>
             <button type="button" class="btn btn-ghost" id="clForcePush">⬆️ Subir esta PC</button>
             <button type="button" class="btn btn-ghost" id="clForcePull">⬇️ Descargar de la nube</button>
           </div>
@@ -4667,6 +4808,8 @@
             await syncCloudSmart({ silent: false });
             openCloudSyncModal();
           });
+
+          body.querySelector('#clHistory').addEventListener('click', openGistHistoryModal);
 
           body.querySelector('#clMergeBoth').addEventListener('click', async () => {
             if (cloudPushTimer) {
@@ -4913,7 +5056,7 @@
   if (mobileMenuSelect) {
     mobileMenuSelect.addEventListener('change', () => {
       state.activeMenuId = mobileMenuSelect.value;
-      saveState();
+      saveState({ skipCloud: true, skipTimestamp: true });
       setActiveView('menus');
     });
   }
@@ -4942,8 +5085,22 @@
 
   renderAll();
 
-  // Sincronización automática al abrir la app si ya está conectada
+  // Sincronización automática al abrir la app y al volver a la pestaña
   if (cloudConfig.token && cloudConfig.gistId && cloudConfig.autoSync) {
     syncCloudSmart({ silent: true });
   }
+
+  let lastVisibilitySync = Date.now();
+  document.addEventListener('visibilitychange', () => {
+    if (
+      document.visibilityState === 'visible' &&
+      cloudConfig.token &&
+      cloudConfig.gistId &&
+      cloudConfig.autoSync &&
+      Date.now() - lastVisibilitySync > 8000
+    ) {
+      lastVisibilitySync = Date.now();
+      syncCloudSmart({ silent: true });
+    }
+  });
 })();
