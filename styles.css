@@ -1369,6 +1369,7 @@ button, input, select, textarea {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* Form helpers inside modals */
@@ -2694,6 +2695,42 @@ button, input, select, textarea {
 
   .dish-footer {
     padding: 8px 10px;
+  }
+
+  .modal-backdrop {
+    padding: 10px;
+  }
+
+  .modal-header {
+    padding: 13px 14px;
+  }
+
+  .modal-body {
+    padding: 14px;
+  }
+
+  .modal-footer {
+    padding: 11px 14px;
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .modal-footer .btn {
+    width: 100%;
+    margin-right: 0 !important;
+  }
+
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .online-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .online-card-actions {
+    justify-content: flex-end;
   }
 
   .compare-row {

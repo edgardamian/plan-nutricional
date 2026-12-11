@@ -4548,7 +4548,7 @@
         cloudLastError = err.message || 'Error al subir cambios';
         updateCloudUiIndicator();
       }
-    }, 1200);
+    }, 800);
   }
 
   async function syncCloudSmart({ silent = false } = {}) {
@@ -4657,26 +4657,31 @@
             })
             .join('');
 
+          const loadPreview = async sha => {
+            const prevEl = listEl.querySelector(`[data-rev-preview="${sha}"]`);
+            if (prevEl) prevEl.textContent = 'Leyendo menús...';
+            try {
+              const snap = await fetchRemoteGistState(cloudConfig.token, cloudConfig.gistId, sha);
+              const menuNames = (snap.state.menus || []).map(m => `${m.shortTitle || m.title}`).join(', ');
+              const dishesCount = (snap.state.customDishes || []).length;
+              if (prevEl) {
+                prevEl.innerHTML = `<strong style="color:var(--primary-text);">${snap.state.menus.length} menús:</strong> ${escHtml(menuNames)} · <strong>${dishesCount}</strong> platillos en Mis Platillos`;
+              }
+            } catch (e) {
+              if (prevEl) prevEl.textContent = `No se pudo leer esta versión (${e.message})`;
+            }
+          };
+
           listEl.querySelectorAll('[data-rev-inspect]').forEach(btn => {
             btn.addEventListener('click', async () => {
-              const sha = btn.dataset.revInspect;
-              const prevEl = listEl.querySelector(`[data-rev-preview="${sha}"]`);
               btn.disabled = true;
-              if (prevEl) prevEl.textContent = 'Cargando contenido...';
-              try {
-                const snap = await fetchRemoteGistState(cloudConfig.token, cloudConfig.gistId, sha);
-                const menuNames = (snap.state.menus || []).map(m => `${m.shortTitle || m.title}`).join(', ');
-                const dishesCount = (snap.state.customDishes || []).length;
-                if (prevEl) {
-                  prevEl.innerHTML = `<strong style="color:var(--primary-text);">${snap.state.menus.length} menús:</strong> ${escHtml(menuNames)} · <strong>${dishesCount}</strong> platillos en Mis Platillos`;
-                }
-              } catch (e) {
-                if (prevEl) prevEl.textContent = `No se pudo leer esta versión (${e.message})`;
-              } finally {
-                btn.disabled = false;
-              }
+              await loadPreview(btn.dataset.revInspect);
+              btn.disabled = false;
             });
           });
+
+          // Cargar automáticamente el resumen de las últimas 8 versiones para ubicar menús al instante
+          Promise.all(commits.slice(0, 8).map(c => loadPreview(c.version)));
 
           listEl.querySelectorAll('[data-rev-restore]').forEach(btn => {
             btn.addEventListener('click', async () => {
@@ -5085,22 +5090,37 @@
 
   renderAll();
 
-  // Sincronización automática al abrir la app y al volver a la pestaña
+  // Sincronización automática al abrir la app, al volver a la pestaña y periódicamente
   if (cloudConfig.token && cloudConfig.gistId && cloudConfig.autoSync) {
     syncCloudSmart({ silent: true });
   }
 
   let lastVisibilitySync = Date.now();
-  document.addEventListener('visibilitychange', () => {
+  function triggerBackgroundPull() {
     if (
       document.visibilityState === 'visible' &&
       cloudConfig.token &&
       cloudConfig.gistId &&
       cloudConfig.autoSync &&
+      !cloudPushTimer &&
       Date.now() - lastVisibilitySync > 8000
     ) {
       lastVisibilitySync = Date.now();
       syncCloudSmart({ silent: true });
     }
-  });
+  }
+
+  document.addEventListener('visibilitychange', triggerBackgroundPull);
+  window.addEventListener('focus', triggerBackgroundPull);
+  setInterval(() => {
+    if (
+      document.visibilityState === 'visible' &&
+      cloudConfig.token &&
+      cloudConfig.gistId &&
+      cloudConfig.autoSync &&
+      !cloudPushTimer
+    ) {
+      syncCloudSmart({ silent: true });
+    }
+  }, 45000);
 })();
