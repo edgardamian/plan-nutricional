@@ -1,4 +1,4 @@
-# 🥗 Mi Plan Nutricional & Calculadora de Calorías
+# 🥗 Plan Nutricional de Edgar
 
 Aplicación web interactiva para gestionar menús diarios, calcular calorías y macronutrientes en tiempo real, editar ingredientes/platillos, crear un recetario propio y buscar valores nutricionales en línea.
 
