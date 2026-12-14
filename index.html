@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=17" />
+  <link rel="stylesheet" href="styles.css?v=18" />
   <script>
     (function () {
       try {
@@ -44,6 +44,9 @@
           <button type="button" class="theme-btn" data-theme-pref="dark" title="Modo oscuro">🌙</button>
           <button type="button" class="theme-btn" data-theme-pref="auto" title="Automático (según tu sistema)">🖥️ Auto</button>
         </div>
+        <button class="btn btn-soft" id="btnDailyTracker" title="Dar seguimiento diario a tus calorías, macros, agua y peso">
+          <span>📅</span><span class="btn-label">Diario</span>
+        </button>
         <button class="btn btn-soft" id="btnDishesStudio" title="Crear, editar y administrar tus platillos reutilizables">
           <span>🍽️</span><span class="btn-label">Mis Platillos</span><span class="nav-count-badge hidden" id="customDishesCountBadge">0</span>
         </button>
@@ -108,6 +111,7 @@
                 <button class="icon-btn-sm" id="btnRenameMenu" title="Renombrar menú">✏️</button>
                 <button class="icon-btn-sm" id="btnDuplicateMenu" title="Duplicar este menú">📑</button>
                 <button class="icon-btn-sm danger" id="btnDeleteMenu" title="Eliminar este menú">🗑️</button>
+                <button class="btn btn-soft btn-xs" id="btnLogMenuToday" title="Cargar los platillos de este menú en tu seguimiento de hoy">📅 Usar hoy</button>
                 <button class="btn btn-soft btn-xs" id="btnCopyMenuQuick" title="Copiar todo este menú en texto para pegar en otras apps o consultar">📋 Copiar menú</button>
                 <button class="btn btn-ghost btn-xs" id="btnCopyPromptModal" title="Elegir menús o agregar una pregunta antes de copiar">💬 Copiar p/ preguntar</button>
               </div>
@@ -326,6 +330,163 @@
       </div>
     </section>
 
+    <!-- VISTA 3: SEGUIMIENTO DIARIO DE CALORÍAS -->
+    <section id="trackerView" class="tracker-view hidden" aria-label="Seguimiento diario de calorías">
+      <div class="studio-header">
+        <div>
+          <h2>📅 Seguimiento Diario de Calorías</h2>
+          <p class="studio-sub">Registra lo que comes cada día, marca tus comidas conforme avanzas y revisa tu progreso semanal.</p>
+        </div>
+        <button type="button" class="btn btn-ghost" id="btnTrackerBackToMenus">← Volver a los Menús</button>
+      </div>
+
+      <!-- Navegador de fecha -->
+      <div class="tracker-date-bar">
+        <div class="tracker-date-controls">
+          <button type="button" class="btn btn-ghost btn-sm" id="btnTrackerPrevDay" title="Día anterior">◀</button>
+          <div class="tracker-date-current">
+            <span id="trackerDatePretty" class="tracker-date-pretty">Hoy</span>
+            <input type="date" id="trackerDateInput" class="tracker-date-input" aria-label="Elegir fecha" />
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnTrackerNextDay" title="Día siguiente">▶</button>
+          <button type="button" class="btn btn-soft btn-sm" id="btnTrackerToday">Hoy</button>
+        </div>
+
+        <div class="tracker-day-quick-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnTrackerLoadMenu">📋 Cargar menú</button>
+          <button type="button" class="btn btn-soft btn-sm" id="btnTrackerAddDish">🍽️ + Platillo</button>
+          <button type="button" class="btn btn-soft btn-sm" id="btnTrackerAddQuick">⚡ + Alimento / Kcal</button>
+        </div>
+      </div>
+
+      <!-- Resumen nutricional del día seleccionado -->
+      <div class="dashboard-card tracker-summary-card">
+        <div class="dash-main">
+          <div class="kcal-ring-wrap">
+            <svg class="kcal-ring" viewBox="0 0 120 120" aria-hidden="true">
+              <circle class="ring-bg" cx="60" cy="60" r="50" />
+              <circle class="ring-fg" id="trackerRingFg" cx="60" cy="60" r="50" stroke-dasharray="314.16" stroke-dashoffset="314.16" />
+            </svg>
+            <div class="kcal-ring-center">
+              <span class="kcal-big" id="trackerTotalKcal">0</span>
+              <span class="kcal-unit">kcal</span>
+            </div>
+          </div>
+
+          <div class="dash-info">
+            <div class="dash-title-row">
+              <div>
+                <h3 class="current-day-title" id="trackerSummaryTitle" style="font-size:1.22rem;">Resumen de hoy</h3>
+                <p class="source-badge" id="trackerEatenCount">0 comidas registradas</p>
+              </div>
+              <div class="goal-box">
+                <div class="goal-label-row">
+                  <label for="trackerDayGoalInput">Meta del día</label>
+                </div>
+                <div class="goal-input-group">
+                  <input type="number" id="trackerDayGoalInput" min="800" max="6000" step="50" value="2300" />
+                  <span>kcal</span>
+                </div>
+                <div class="goal-diff" id="trackerGoalDiff"></div>
+              </div>
+            </div>
+
+            <div class="macros-grid">
+              <div class="macro-pill macro-p">
+                <div class="macro-head">
+                  <span class="macro-dot"></span>
+                  <span>Proteínas</span>
+                  <strong id="trMacroPGrams">0 g</strong>
+                </div>
+                <div class="macro-sub"><span id="trMacroPPct">0%</span> · <span id="trMacroPTarget">Meta 144 g</span></div>
+                <div class="macro-mini-track"><div class="macro-mini-fill bar-p" id="trMacroPBar" style="width:0%"></div></div>
+              </div>
+
+              <div class="macro-pill macro-c">
+                <div class="macro-head">
+                  <span class="macro-dot"></span>
+                  <span>Carbohidratos</span>
+                  <strong id="trMacroCGrams">0 g</strong>
+                </div>
+                <div class="macro-sub"><span id="trMacroCPct">0%</span> · <span id="trMacroCTarget">Meta 259 g</span></div>
+                <div class="macro-mini-track"><div class="macro-mini-fill bar-c" id="trMacroCBar" style="width:0%"></div></div>
+              </div>
+
+              <div class="macro-pill macro-g">
+                <div class="macro-head">
+                  <span class="macro-dot"></span>
+                  <span>Grasas</span>
+                  <strong id="trMacroGGrams">0 g</strong>
+                </div>
+                <div class="macro-sub"><span id="trMacroGPct">0%</span> · <span id="trMacroGTarget">Meta 77 g</span></div>
+                <div class="macro-mini-track"><div class="macro-mini-fill bar-g" id="trMacroGBar" style="width:0%"></div></div>
+              </div>
+            </div>
+
+            <div class="macro-stacked-bar">
+              <div class="bar-seg bar-p" id="trBarP" style="width:0%"></div>
+              <div class="bar-seg bar-c" id="trBarC" style="width:0%"></div>
+              <div class="bar-seg bar-g" id="trBarG" style="width:0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Agua, Peso y Nota del día -->
+        <div class="tracker-extras-row">
+          <div class="tracker-extra-box">
+            <span class="extra-label">💧 Agua</span>
+            <div class="qty-stepper">
+              <button type="button" class="qty-btn" id="btnWaterDec" title="Quitar vaso">−</button>
+              <span class="water-count-val" id="trackerWaterVal">0</span>
+              <button type="button" class="qty-btn" id="btnWaterInc" title="Sumar vaso (250 ml)">+</button>
+            </div>
+            <span class="extra-hint" id="trackerWaterLiters">0.0 L (vasos de 250 ml)</span>
+          </div>
+
+          <div class="tracker-extra-box">
+            <label class="extra-label" for="trackerWeightInput">⚖️ Peso</label>
+            <input type="number" id="trackerWeightInput" class="tracker-weight-input" min="30" max="250" step="0.1" placeholder="Ej. 74.5" />
+            <span class="extra-hint">kg</span>
+          </div>
+
+          <div class="tracker-extra-box tracker-note-box">
+            <label class="extra-label" for="trackerNoteInput">📝 Nota</label>
+            <input type="text" id="trackerNoteInput" class="tracker-note-input" placeholder="Ej. Entrené fuerza, comí fuera..." />
+          </div>
+        </div>
+      </div>
+
+      <!-- Barra de acciones rápidas del registro del día -->
+      <div class="tracker-log-toolbar">
+        <span class="hint-chip">💡 Marca la casilla ✅ conforme vayas comiendo cada platillo para actualizar tu total real del día</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost btn-xs" id="btnTrackerToggleAll">☑️ Marcar / desmarcar todo</button>
+          <button type="button" class="btn btn-ghost btn-xs" id="btnTrackerCopyDay">📋 Copiar día</button>
+          <button type="button" class="btn btn-outline-danger btn-xs" id="btnTrackerClearDay">🗑️ Limpiar día</button>
+        </div>
+      </div>
+
+      <!-- Lista de comidas registradas del día -->
+      <div id="trackerLogContainer" class="tracker-log-container"></div>
+
+      <!-- Gráfica y estadísticas de progreso -->
+      <div class="tracker-chart-card">
+        <div class="tracker-chart-head">
+          <div>
+            <h3>📊 Historial y Progreso</h3>
+            <p class="source-badge" style="margin:2px 0 0;">Haz clic en cualquier barra para ver o editar ese día</p>
+          </div>
+          <div class="source-pills" id="trackerRangePills">
+            <button type="button" class="source-pill active" data-tr-range="7">Últimos 7 días</button>
+            <button type="button" class="source-pill" data-tr-range="14">14 días</button>
+          </div>
+        </div>
+
+        <div class="tracker-stats-grid" id="trackerStatsGrid"></div>
+        <div class="tracker-bars-wrap" id="trackerChartWrap"></div>
+      </div>
+    </section>
+
     <!-- Pie de página con referencias nutricionales -->
     <footer class="app-footer" aria-label="Referencias de información nutricional">
       <div class="footer-title">📖 Referencias de consulta nutricional</div>
@@ -359,7 +520,7 @@
   <!-- Global Datalist for Ingredient Autocomplete -->
   <datalist id="foodCatalogDatalist"></datalist>
 
-  <script src="data.js?v=17"></script>
-  <script src="app.js?v=17"></script>
+  <script src="data.js?v=18"></script>
+  <script src="app.js?v=18"></script>
 </body>
 </html>

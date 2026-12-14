@@ -66,6 +66,9 @@
           if (!Array.isArray(parsed.customDishes)) {
             parsed.customDishes = [];
           }
+          if (!parsed.dailyLogs || typeof parsed.dailyLogs !== 'object') {
+            parsed.dailyLogs = {};
+          }
           if (!parsed.macroGoals) {
             parsed.macroGoals = { pPct: 25, cPct: 45, gPct: 30 };
           }
@@ -111,6 +114,7 @@
       menus: defaultMenus,
       catalog: clone(window.FOOD_CATALOG),
       customDishes: [],
+      dailyLogs: {},
       activeMenuId: defaultMenus[0].id,
       kcalGoal: 2300,
       macroGoals: { pPct: 25, cPct: 45, gPct: 30 }
@@ -2424,12 +2428,15 @@
         footer.querySelector('#rsAll').addEventListener('click', () => {
           const defaults = window.createDefaultMenus();
           const preservedCustomDishes = state.customDishes || [];
+          const preservedDailyLogs = state.dailyLogs || {};
           state = {
             menus: defaults,
             catalog: clone(window.FOOD_CATALOG),
             customDishes: preservedCustomDishes,
+            dailyLogs: preservedDailyLogs,
             activeMenuId: defaults[0].id,
-            kcalGoal: 2300
+            kcalGoal: 2300,
+            macroGoals: state.macroGoals || { pPct: 25, cPct: 45, gPct: 30 }
           };
           saveState();
           renderAll();
@@ -3180,13 +3187,19 @@
   function setActiveView(view) {
     activeView = view;
     const isDishes = view === 'dishes';
-    document.getElementById('menusView').classList.toggle('hidden', isDishes);
+    const isTracker = view === 'tracker';
+    document.getElementById('menusView').classList.toggle('hidden', view !== 'menus');
     document.getElementById('dishesView').classList.toggle('hidden', !isDishes);
+    document.getElementById('trackerView').classList.toggle('hidden', !isTracker);
     document.getElementById('btnDishesStudio').classList.toggle('studio-active', isDishes);
+    document.getElementById('btnDailyTracker').classList.toggle('studio-active', isTracker);
     renderDayTabs();
     if (isDishes) {
       renderDishBuilder();
       renderDishesLibrary();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (isTracker) {
+      renderDailyTracker();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
       updateDashboard();
@@ -4469,6 +4482,7 @@
 
   function applyRemoteState(remoteState, remoteUpdatedAt) {
     if (!Array.isArray(remoteState.customDishes)) remoteState.customDishes = [];
+    if (!remoteState.dailyLogs || typeof remoteState.dailyLogs !== 'object') remoteState.dailyLogs = {};
     if (!remoteState.macroGoals) remoteState.macroGoals = { pPct: 25, cPct: 45, gPct: 30 };
     if (!Array.isArray(remoteState.catalog) || remoteState.catalog.length === 0) {
       remoteState.catalog = clone(window.FOOD_CATALOG);
@@ -4507,6 +4521,16 @@
       const k = String(rf.name || '').trim().toLowerCase();
       if (k && !localFoodNames.has(k)) {
         merged.catalog.push(clone(rf));
+      }
+    });
+
+    if (!merged.dailyLogs || typeof merged.dailyLogs !== 'object') merged.dailyLogs = {};
+    const remoteLogs = (remoteSt && remoteSt.dailyLogs && typeof remoteSt.dailyLogs === 'object') ? remoteSt.dailyLogs : {};
+    Object.keys(remoteLogs).forEach(dateKey => {
+      const localDay = merged.dailyLogs[dateKey];
+      const remoteDay = remoteLogs[dateKey];
+      if (!localDay || (Number(remoteDay.updatedAt) || 0) > (Number(localDay.updatedAt) || 0)) {
+        merged.dailyLogs[dateKey] = clone(remoteDay);
       }
     });
 
@@ -5161,6 +5185,918 @@
   }
 
   // --------------------------------------------------------------------------
+  // Apartado: Seguimiento Diario de Calorías (Diario)
+  // --------------------------------------------------------------------------
+  const TRACKER_MEAL_ORDER = ['Al Despertar', 'Desayuno', 'Comida', 'Merienda', 'Cena', 'Snack / Extra'];
+
+  function getLocalDateKey(d = new Date()) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function parseLocalDateKey(key) {
+    const parts = String(key || '').split('-').map(Number);
+    if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return new Date();
+    return new Date(parts[0], parts[1] - 1, parts[2]);
+  }
+
+  function shiftDateKey(key, deltaDays) {
+    const d = parseLocalDateKey(key);
+    d.setDate(d.getDate() + deltaDays);
+    return getLocalDateKey(d);
+  }
+
+  function formatPrettyDate(key) {
+    const todayKey = getLocalDateKey();
+    const yesterdayKey = shiftDateKey(todayKey, -1);
+    const tomorrowKey = shiftDateKey(todayKey, 1);
+    const d = parseLocalDateKey(key);
+    const shortStr = d.toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short' });
+    if (key === todayKey) return `Hoy · ${shortStr}`;
+    if (key === yesterdayKey) return `Ayer · ${shortStr}`;
+    if (key === tomorrowKey) return `Mañana · ${shortStr}`;
+    return shortStr;
+  }
+
+  let trackerDateKey = getLocalDateKey();
+  let trackerChartRange = 7;
+
+  function getDayLogReadonly(dateKey) {
+    const existing = state.dailyLogs && state.dailyLogs[dateKey];
+    if (existing) return existing;
+    return {
+      date: dateKey,
+      goal: null,
+      waterGlasses: 0,
+      weightKg: '',
+      note: '',
+      items: [],
+      updatedAt: 0
+    };
+  }
+
+  function ensureDayLog(dateKey) {
+    if (!state.dailyLogs || typeof state.dailyLogs !== 'object') state.dailyLogs = {};
+    if (!state.dailyLogs[dateKey]) {
+      state.dailyLogs[dateKey] = {
+        date: dateKey,
+        goal: null,
+        waterGlasses: 0,
+        weightKg: '',
+        note: '',
+        items: [],
+        updatedAt: Date.now()
+      };
+    }
+    return state.dailyLogs[dateKey];
+  }
+
+  function calcTrackerItem(item) {
+    const mult = Number(item.servings) || 1;
+    return {
+      kcal: (Number(item.baseKcal) || 0) * mult,
+      p: (Number(item.baseP) || 0) * mult,
+      c: (Number(item.baseC) || 0) * mult,
+      g: (Number(item.baseG) || 0) * mult
+    };
+  }
+
+  function calcDayLogTotals(log) {
+    return (log.items || []).reduce(
+      (acc, item) => {
+        if (!item.eaten) return acc;
+        const v = calcTrackerItem(item);
+        acc.kcal += v.kcal;
+        acc.p += v.p;
+        acc.c += v.c;
+        acc.g += v.g;
+        acc.eatenCount += 1;
+        return acc;
+      },
+      { kcal: 0, p: 0, c: 0, g: 0, eatenCount: 0 }
+    );
+  }
+
+  function getTrackerDayGoal(log) {
+    const custom = Number(log && log.goal);
+    if (Number.isFinite(custom) && custom > 0) return custom;
+    return Math.max(1, Number(state.kcalGoal) || 2300);
+  }
+
+  function loadMenuIntoDayLog(menu, dateKey, { replace = false, markEaten = true } = {}) {
+    const log = ensureDayLog(dateKey);
+    if (replace) log.items = [];
+    const newItems = [];
+    (menu.meals || []).forEach(meal => {
+      (meal.dishes || []).forEach(dish => {
+        if (!dish.enabled) return;
+        const dt = calcDish(dish);
+        const detailPart =
+          dish.portionMode === 'amount'
+            ? `${dish.consumedAmount ?? 30} ${dish.consumedUnit || 'ml'}`
+            : `${(dish.ingredients || []).length} ing.`;
+        newItems.push({
+          id: uid('tlog'),
+          mealName: meal.name || 'Comida',
+          name: dish.name,
+          icon: dish.icon || '🍽️',
+          eaten: markEaten,
+          servings: 1,
+          baseKcal: Math.round(dt.kcal * 10) / 10,
+          baseP: Math.round(dt.p * 10) / 10,
+          baseC: Math.round(dt.c * 10) / 10,
+          baseG: Math.round(dt.g * 10) / 10,
+          detail: `${menu.shortTitle || menu.title} · ${detailPart}`
+        });
+      });
+    });
+    log.items.push(...newItems);
+    if (Number(menu.customGoal) > 0 && !log.goal) {
+      log.goal = Number(menu.customGoal);
+    }
+    log.updatedAt = Date.now();
+    saveState();
+    return newItems.length;
+  }
+
+  function renderTrackerSummary() {
+    const log = getDayLogReadonly(trackerDateKey);
+    const totals = calcDayLogTotals(log);
+    const goal = getTrackerDayGoal(log);
+    const targets = getMacroTargetsGrams(goal);
+
+    document.getElementById('trackerDatePretty').textContent = formatPrettyDate(trackerDateKey);
+    const dateIn = document.getElementById('trackerDateInput');
+    if (dateIn.value !== trackerDateKey) dateIn.value = trackerDateKey;
+
+    const totalItems = (log.items || []).length;
+    document.getElementById('trackerSummaryTitle').textContent =
+      trackerDateKey === getLocalDateKey() ? 'Consumo de hoy' : `Consumo del ${formatPrettyDate(trackerDateKey)}`;
+    document.getElementById('trackerEatenCount').textContent = totalItems
+      ? `${totals.eatenCount} de ${totalItems} platillos/alimentos marcados como comidos`
+      : 'Sin registros todavía — carga un menú o agrega alimentos arriba';
+
+    const goalIn = document.getElementById('trackerDayGoalInput');
+    if (document.activeElement !== goalIn) goalIn.value = goal;
+
+    document.getElementById('trackerTotalKcal').textContent = fmt(totals.kcal);
+    const ratio = totals.kcal / goal;
+    const clamped = Math.min(ratio, 1);
+    const ringFg = document.getElementById('trackerRingFg');
+    ringFg.setAttribute('stroke-dashoffset', (RING_CIRCUMFERENCE * (1 - clamped)).toFixed(2));
+    ringFg.classList.toggle('over-goal', totals.kcal > goal * 1.03);
+
+    const diff = Math.round(goal - totals.kcal);
+    const diffEl = document.getElementById('trackerGoalDiff');
+    if (diff >= 0) {
+      diffEl.textContent = `Faltan ${diff.toLocaleString('es-MX')} kcal (${Math.round(ratio * 100)}%)`;
+      diffEl.classList.remove('over');
+    } else {
+      diffEl.textContent = `+${Math.abs(diff).toLocaleString('es-MX')} kcal sobre meta (${Math.round(ratio * 100)}%)`;
+      diffEl.classList.add('over');
+    }
+
+    const pKcal = totals.p * 4;
+    const cKcal = totals.c * 4;
+    const gKcal = totals.g * 9;
+    const mSum = pKcal + cKcal + gKcal;
+    const pPct = mSum > 0 ? Math.round((pKcal / mSum) * 100) : 0;
+    const cPct = mSum > 0 ? Math.round((cKcal / mSum) * 100) : 0;
+    const gPct = mSum > 0 ? Math.max(0, 100 - pPct - cPct) : 0;
+
+    document.getElementById('trMacroPGrams').textContent = `${fmt(totals.p, 1)} g`;
+    document.getElementById('trMacroPPct').textContent = `${pPct}%`;
+    document.getElementById('trMacroPTarget').textContent = `Meta ${fmt(targets.p)} g`;
+    document.getElementById('trMacroPBar').style.width = `${Math.min(100, targets.p > 0 ? (totals.p / targets.p) * 100 : 0).toFixed(1)}%`;
+
+    document.getElementById('trMacroCGrams').textContent = `${fmt(totals.c, 1)} g`;
+    document.getElementById('trMacroCPct').textContent = `${cPct}%`;
+    document.getElementById('trMacroCTarget').textContent = `Meta ${fmt(targets.c)} g`;
+    document.getElementById('trMacroCBar').style.width = `${Math.min(100, targets.c > 0 ? (totals.c / targets.c) * 100 : 0).toFixed(1)}%`;
+
+    document.getElementById('trMacroGGrams').textContent = `${fmt(totals.g, 1)} g`;
+    document.getElementById('trMacroGPct').textContent = `${gPct}%`;
+    document.getElementById('trMacroGTarget').textContent = `Meta ${fmt(targets.g)} g`;
+    document.getElementById('trMacroGBar').style.width = `${Math.min(100, targets.g > 0 ? (totals.g / targets.g) * 100 : 0).toFixed(1)}%`;
+
+    document.getElementById('trBarP').style.width = `${pPct}%`;
+    document.getElementById('trBarC').style.width = `${cPct}%`;
+    document.getElementById('trBarG').style.width = `${gPct}%`;
+
+    // Agua, peso, nota
+    const glasses = Math.max(0, Number(log.waterGlasses) || 0);
+    document.getElementById('trackerWaterVal').textContent = glasses;
+    document.getElementById('trackerWaterLiters').textContent = `${((glasses * 250) / 1000).toFixed(2)} L (vasos de 250 ml)`;
+
+    const wIn = document.getElementById('trackerWeightInput');
+    if (document.activeElement !== wIn) wIn.value = log.weightKg ?? '';
+    const nIn = document.getElementById('trackerNoteInput');
+    if (document.activeElement !== nIn) nIn.value = log.note || '';
+  }
+
+  function renderTrackerLogList() {
+    const container = document.getElementById('trackerLogContainer');
+    const log = getDayLogReadonly(trackerDateKey);
+    const items = log.items || [];
+
+    if (!items.length) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <p style="margin:0 0 12px;">Aún no registras comidas para <strong>${escHtml(formatPrettyDate(trackerDateKey))}</strong>.</p>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" id="btnEmptyLoadMenu">📋 Cargar un menú completo</button>
+            <button type="button" class="btn btn-soft btn-sm" id="btnEmptyAddDish">🍽️ Agregar un platillo</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnEmptyAddQuick">⚡ Registrar alimento / kcal</button>
+          </div>
+        </div>
+      `;
+      container.querySelector('#btnEmptyLoadMenu').addEventListener('click', openTrackerLoadMenuModal);
+      container.querySelector('#btnEmptyAddDish').addEventListener('click', openTrackerAddDishModal);
+      container.querySelector('#btnEmptyAddQuick').addEventListener('click', openTrackerQuickFoodModal);
+      return;
+    }
+
+    // Agrupar por horario respetando el orden estándar
+    const groups = new Map();
+    items.forEach(item => {
+      const mName = item.mealName || 'Snack / Extra';
+      if (!groups.has(mName)) groups.set(mName, []);
+      groups.get(mName).push(item);
+    });
+
+    const orderedNames = Array.from(groups.keys()).sort((a, b) => {
+      const ia = TRACKER_MEAL_ORDER.indexOf(a);
+      const ib = TRACKER_MEAL_ORDER.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+
+    const servChoices = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+
+    container.innerHTML = orderedNames
+      .map(mealName => {
+        const mealItems = groups.get(mealName);
+        const mealSum = mealItems.reduce(
+          (acc, it) => {
+            if (!it.eaten) return acc;
+            const v = calcTrackerItem(it);
+            acc.kcal += v.kcal;
+            acc.p += v.p;
+            acc.c += v.c;
+            acc.g += v.g;
+            return acc;
+          },
+          { kcal: 0, p: 0, c: 0, g: 0 }
+        );
+
+        const rowsHtml = mealItems
+          .map(item => {
+            const v = calcTrackerItem(item);
+            return `
+              <div class="tracker-entry-row ${item.eaten ? '' : 'uneaten'}" data-tr-item="${item.id}">
+                <div class="tracker-entry-left">
+                  <input type="checkbox" class="dish-check" ${item.eaten ? 'checked' : ''} data-tr-act="toggle" data-tr-id="${item.id}" title="Marcar como comido" />
+                  <div class="dish-emoji" style="width:32px;height:32px;font-size:1.05rem;">${escHtml(item.icon || '🍽️')}</div>
+                  <div class="tracker-entry-info">
+                    <div class="tracker-entry-name">${escHtml(item.name)}</div>
+                    ${item.detail ? `<div class="tracker-entry-sub">${escHtml(item.detail)}</div>` : ''}
+                  </div>
+                </div>
+                <div class="tracker-entry-right">
+                  <div class="servings-control" title="Ajustar porción consumida">
+                    <select data-tr-act="servings" data-tr-id="${item.id}">
+                      ${servChoices
+                        .map(s => `<option value="${s}" ${Number(item.servings) === s ? 'selected' : ''}>${s}×</option>`)
+                        .join('')}
+                    </select>
+                  </div>
+                  <div class="tracker-entry-kcal">
+                    <strong>${fmt(v.kcal)} kcal</strong>
+                    <small>P ${fmt(v.p, 0)} · C ${fmt(v.c, 0)} · G ${fmt(v.g, 0)}</small>
+                  </div>
+                  <button type="button" class="icon-btn-sm danger" data-tr-act="del" data-tr-id="${item.id}" title="Quitar del registro">×</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        return `
+          <div class="tracker-meal-card">
+            <div class="tracker-meal-head">
+              <h4>${escHtml(mealName)}</h4>
+              <span class="meal-subtotal" style="padding:3px 10px;font-size:0.78rem;">
+                ${fmt(mealSum.kcal)} kcal
+                <span class="meal-subtotal-macros">P ${fmt(mealSum.p, 0)}g · C ${fmt(mealSum.c, 0)}g · G ${fmt(mealSum.g, 0)}g</span>
+              </span>
+            </div>
+            <div>${rowsHtml}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    container.querySelectorAll('[data-tr-act="toggle"]').forEach(chk => {
+      chk.addEventListener('change', () => {
+        const dayLog = ensureDayLog(trackerDateKey);
+        const item = dayLog.items.find(i => i.id === chk.dataset.trId);
+        if (!item) return;
+        item.eaten = chk.checked;
+        dayLog.updatedAt = Date.now();
+        saveState();
+        renderDailyTracker();
+      });
+    });
+
+    container.querySelectorAll('[data-tr-act="servings"]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const dayLog = ensureDayLog(trackerDateKey);
+        const item = dayLog.items.find(i => i.id === sel.dataset.trId);
+        if (!item) return;
+        item.servings = Number(sel.value) || 1;
+        dayLog.updatedAt = Date.now();
+        saveState();
+        renderDailyTracker();
+      });
+    });
+
+    container.querySelectorAll('[data-tr-act="del"]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const dayLog = ensureDayLog(trackerDateKey);
+        dayLog.items = dayLog.items.filter(i => i.id !== btn.dataset.trId);
+        dayLog.updatedAt = Date.now();
+        saveState();
+        renderDailyTracker();
+      });
+    });
+  }
+
+  function renderTrackerChartAndStats() {
+    const todayKey = getLocalDateKey();
+    const days = [];
+    for (let i = trackerChartRange - 1; i >= 0; i--) {
+      const k = shiftDateKey(todayKey, -i);
+      const log = getDayLogReadonly(k);
+      const totals = calcDayLogTotals(log);
+      const goal = getTrackerDayGoal(log);
+      const d = parseLocalDateKey(k);
+      const label = d.toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric' }).replace('.', '');
+      days.push({ key: k, label, kcal: totals.kcal, goal, weightKg: log.weightKg, hasLog: totals.kcal > 0 });
+    }
+
+    const loggedDays = days.filter(d => d.hasLog);
+    const avgKcal = loggedDays.length ? loggedDays.reduce((s, d) => s + d.kcal, 0) / loggedDays.length : 0;
+    const onGoalDays = loggedDays.filter(d => d.kcal <= d.goal * 1.05).length;
+
+    // Último peso registrado en cualquier fecha
+    const allLogs = Object.values(state.dailyLogs || {})
+      .filter(l => l && Number(l.weightKg) > 0)
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const latestWeight = allLogs.length ? `${Number(allLogs[0].weightKg).toFixed(1)} kg` : '—';
+
+    document.getElementById('trackerStatsGrid').innerHTML = `
+      <div class="tracker-stat-box">
+        <small>Promedio (${trackerChartRange} d)</small>
+        <strong>${avgKcal > 0 ? fmt(avgKcal) + ' kcal' : '—'}</strong>
+      </div>
+      <div class="tracker-stat-box">
+        <small>Días registrados</small>
+        <strong>${loggedDays.length} / ${trackerChartRange}</strong>
+      </div>
+      <div class="tracker-stat-box">
+        <small>Dentro de meta</small>
+        <strong style="color:var(--primary-text);">${onGoalDays} día(s)</strong>
+      </div>
+      <div class="tracker-stat-box">
+        <small>Último peso</small>
+        <strong>${escHtml(latestWeight)}</strong>
+      </div>
+    `;
+
+    const refGoal = Math.max(1, Number(state.kcalGoal) || 2300);
+    const maxKcal = Math.max(refGoal * 1.15, ...days.map(d => d.kcal), 1500);
+    const goalLineBottomPct = Math.min(95, (refGoal / maxKcal) * 100);
+
+    const chartEl = document.getElementById('trackerChartWrap');
+    chartEl.innerHTML =
+      `<div class="tracker-goal-line" style="bottom: calc(26px + ${goalLineBottomPct.toFixed(1)}% * 0.72);"><span class="tracker-goal-line-lbl">Meta ${fmt(refGoal)}</span></div>` +
+      days
+        .map(d => {
+          const pct = Math.min(100, (d.kcal / maxKcal) * 100);
+          const stickClass = !d.hasLog ? '' : d.kcal > d.goal * 1.03 ? 'over' : 'ok';
+          const isSelected = d.key === trackerDateKey;
+          return `
+            <button type="button" class="tracker-bar-col ${isSelected ? 'selected' : ''}" data-tr-jump="${d.key}" title="${escHtml(d.label)}: ${fmt(d.kcal)} kcal">
+              <span class="tracker-bar-val">${d.hasLog ? fmt(d.kcal) : ''}</span>
+              <div class="tracker-bar-stick ${stickClass}" style="height:${Math.max(4, pct * 0.85).toFixed(1)}%;"></div>
+              <span class="tracker-bar-day">${escHtml(d.label)}</span>
+            </button>
+          `;
+        })
+        .join('');
+
+    chartEl.querySelectorAll('[data-tr-jump]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        trackerDateKey = btn.dataset.trJump;
+        renderDailyTracker();
+      });
+    });
+  }
+
+  function renderDailyTracker() {
+    renderTrackerSummary();
+    renderTrackerLogList();
+    renderTrackerChartAndStats();
+  }
+
+  // Modal: Cargar un menú completo al día
+  function openTrackerLoadMenuModal(preselectedMenuId = '') {
+    const defMenuId = preselectedMenuId || state.activeMenuId;
+    const existingCount = (getDayLogReadonly(trackerDateKey).items || []).length;
+
+    openModal({
+      title: `📋 Cargar menú en ${formatPrettyDate(trackerDateKey)}`,
+      bodyHtml: `
+        <div class="form-grid">
+          <div class="form-field full">
+            <label for="tlmMenuSel">Elige qué menú vas a seguir este día</label>
+            <select id="tlmMenuSel">
+              ${state.menus
+                .map(m => `<option value="${m.id}" ${m.id === defMenuId ? 'selected' : ''}>${escHtml(m.title)} (${fmt(calcMenu(m).kcal)} kcal)</option>`)
+                .join('')}
+            </select>
+          </div>
+          <div class="form-field full">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--text);">
+              <input type="checkbox" id="tlmMarkEaten" checked />
+              Marcar platillos como ya comidos (puedes desmarcar los que te saltes o ir marcando uno por uno)
+            </label>
+          </div>
+          ${
+            existingCount > 0
+              ? `
+                <div class="form-field full">
+                  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--text);">
+                    <input type="checkbox" id="tlmReplace" checked />
+                    Reemplazar los ${existingCount} registros actuales de este día
+                  </label>
+                </div>
+              `
+              : ''
+          }
+        </div>
+      `,
+      footerHtml: `
+        <button class="btn btn-ghost" id="tlmCancel">Cancelar</button>
+        <button class="btn btn-primary" id="tlmConfirm">📋 Cargar al día</button>
+      `,
+      onOpen: (body, footer) => {
+        footer.querySelector('#tlmCancel').addEventListener('click', closeModal);
+        footer.querySelector('#tlmConfirm').addEventListener('click', () => {
+          const menu = state.menus.find(m => m.id === body.querySelector('#tlmMenuSel').value);
+          if (!menu) return;
+          const markEaten = body.querySelector('#tlmMarkEaten').checked;
+          const replaceEl = body.querySelector('#tlmReplace');
+          const replace = replaceEl ? replaceEl.checked : false;
+          const count = loadMenuIntoDayLog(menu, trackerDateKey, { replace, markEaten });
+          closeModal();
+          setActiveView('tracker');
+          showToast(`📅 ${menu.title} cargado (${count} platillos)`);
+        });
+      }
+    });
+  }
+
+  // Modal: Agregar platillo individual del recetario al día
+  function openTrackerAddDishModal() {
+    const library = getDishLibrary();
+    openModal({
+      title: `🍽️ Agregar platillo a ${formatPrettyDate(trackerDateKey)}`,
+      wide: true,
+      bodyHtml: `
+        <div class="form-grid" style="margin-bottom:10px;">
+          <div class="form-field">
+            <label for="tadMealSel">Horario</label>
+            <select id="tadMealSel">
+              ${TRACKER_MEAL_ORDER.map(m => `<option value="${m}" ${m === 'Comida' ? 'selected' : ''}>${m}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="tadSearch">Buscar platillo</label>
+            <input type="text" id="tadSearch" placeholder="Buscar en Mis Platillos o PDFs..." />
+          </div>
+        </div>
+        <div class="swap-grid" id="tadGrid"></div>
+      `,
+      footerHtml: `<button class="btn btn-ghost" id="tadClose">Cerrar</button>`,
+      onOpen: (body, footer) => {
+        footer.querySelector('#tadClose').addEventListener('click', closeModal);
+        const grid = body.querySelector('#tadGrid');
+        const search = body.querySelector('#tadSearch');
+        const mealSel = body.querySelector('#tadMealSel');
+
+        function draw(q = '') {
+          const ql = q.trim().toLowerCase();
+          const filtered = library.filter(item =>
+            !ql || item.dish.name.toLowerCase().includes(ql) || (item.mealName || '').toLowerCase().includes(ql)
+          );
+          grid.innerHTML = filtered
+            .map((item, idx) => {
+              const dt = calcDish(item.dish);
+              return `
+                <button type="button" class="swap-card" data-tad-idx="${idx}">
+                  <div class="swap-card-title">${escHtml(item.dish.icon || '🍽️')} ${escHtml(item.dish.name)} ${item.isCustom ? '<span class="badge-custom">⭐ Mi platillo</span>' : ''}</div>
+                  <div class="swap-card-meta"><strong>${fmt(dt.kcal)} kcal</strong> · P ${fmt(dt.p)}g · C ${fmt(dt.c)}g · G ${fmt(dt.g)}g</div>
+                </button>
+              `;
+            })
+            .join('');
+
+          grid.querySelectorAll('[data-tad-idx]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const chosen = filtered[Number(btn.dataset.tadIdx)];
+              const dt = calcDish(chosen.dish);
+              const log = ensureDayLog(trackerDateKey);
+              log.items.push({
+                id: uid('tlog'),
+                mealName: mealSel.value,
+                name: chosen.dish.name,
+                icon: chosen.dish.icon || '🍽️',
+                eaten: true,
+                servings: 1,
+                baseKcal: Math.round(dt.kcal * 10) / 10,
+                baseP: Math.round(dt.p * 10) / 10,
+                baseC: Math.round(dt.c * 10) / 10,
+                baseG: Math.round(dt.g * 10) / 10,
+                detail: `${(chosen.dish.ingredients || []).length} ingredientes`
+              });
+              log.updatedAt = Date.now();
+              saveState();
+              closeModal();
+              renderDailyTracker();
+              showToast(`Registrado: ${chosen.dish.name}`);
+            });
+          });
+        }
+
+        draw();
+        search.addEventListener('input', () => draw(search.value));
+        search.focus();
+      }
+    });
+  }
+
+  // Modal: Registro rápido de un alimento (catálogo / en línea) o calorías manuales
+  function openTrackerQuickFoodModal() {
+    openModal({
+      title: `⚡ Registrar alimento o calorías en ${formatPrettyDate(trackerDateKey)}`,
+      wide: true,
+      bodyHtml: `
+        <div class="goals-section">
+          <div class="goals-section-title">
+            <span>1. Desde tu catálogo o buscando en internet</span>
+            <button type="button" class="btn btn-soft btn-xs" id="tqfOnlineBtn">🌐 Buscar en línea</button>
+          </div>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="tqfMeal">Horario</label>
+              <select id="tqfMeal">
+                ${TRACKER_MEAL_ORDER.map(m => `<option value="${m}" ${m === 'Snack / Extra' ? 'selected' : ''}>${m}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="tqfFoodName">Alimento del catálogo</label>
+              <input type="text" id="tqfFoodName" list="foodCatalogDatalist" placeholder="Ej. Plátano, Pechuga de pollo, Aderezo..." />
+            </div>
+            <div class="form-field">
+              <label for="tqfAmount">Cantidad</label>
+              <input type="number" id="tqfAmount" min="0" step="any" value="100" />
+            </div>
+            <div class="form-field">
+              <label for="tqfUnit">Unidad</label>
+              <select id="tqfUnit">${renderUnitOptionsHtml('g')}</select>
+            </div>
+          </div>
+          <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span id="tqfCatalogPreview" style="font-size:0.82rem;color:var(--text-muted);">Elige un alimento para ver sus calorías</span>
+            <button type="button" class="btn btn-primary btn-sm" id="btnTqfAddCatalog">+ Registrar alimento</button>
+          </div>
+        </div>
+
+        <div class="goals-section" style="margin-bottom:0;">
+          <div class="goals-section-title"><span>2. O captura rápida manual (ej. comida fuera de casa)</span></div>
+          <div class="form-grid">
+            <div class="form-field full">
+              <label for="tqmName">Descripción</label>
+              <input type="text" id="tqmName" placeholder="Ej. 2 tacos de barbacoa, café latte..." />
+            </div>
+            <div class="form-field">
+              <label for="tqmKcal">Calorías totales (kcal) *</label>
+              <input type="number" id="tqmKcal" min="0" step="any" placeholder="Ej. 320" />
+            </div>
+            <div class="form-field">
+              <label>Macros opcionales (P / C / G en g)</label>
+              <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;">
+                <input type="number" id="tqmP" min="0" step="any" placeholder="P" style="width:100%;min-width:0;" />
+                <input type="number" id="tqmC" min="0" step="any" placeholder="C" style="width:100%;min-width:0;" />
+                <input type="number" id="tqmG" min="0" step="any" placeholder="G" style="width:100%;min-width:0;" />
+              </div>
+            </div>
+          </div>
+          <div style="margin-top:10px;text-align:right;">
+            <button type="button" class="btn btn-soft btn-sm" id="btnTqfAddManual">+ Registrar calorías</button>
+          </div>
+        </div>
+      `,
+      footerHtml: `<button class="btn btn-ghost" id="tqfClose">Cerrar</button>`,
+      onOpen: (body, footer) => {
+        footer.querySelector('#tqfClose').addEventListener('click', closeModal);
+        const mealSel = body.querySelector('#tqfMeal');
+        const foodIn = body.querySelector('#tqfFoodName');
+        const amtIn = body.querySelector('#tqfAmount');
+        const unitSel = body.querySelector('#tqfUnit');
+        const prevEl = body.querySelector('#tqfCatalogPreview');
+
+        function buildTempIng() {
+          const match = findCatalogByName(foodIn.value);
+          if (!match) return null;
+          const u = unitSel.value;
+          return {
+            catalogId: match.id,
+            name: match.name,
+            amount: isCupUnit(u) ? 1 : Math.max(0, Number(amtIn.value) || 0),
+            unit: u,
+            baseUnit: match.unit,
+            cupGrams: match.cupGrams || (match.unit === 'ml' ? 240 : 150),
+            kcal100: match.kcal,
+            p100: match.p,
+            c100: match.c,
+            g100: match.g
+          };
+        }
+
+        function updatePreview() {
+          const temp = buildTempIng();
+          if (!temp) {
+            prevEl.textContent = 'Elige un alimento del catálogo o usa 🌐 Buscar en línea';
+            return;
+          }
+          const v = calcIngredient(temp, 1);
+          prevEl.innerHTML = `<strong style="color:var(--primary-text);">${fmt(v.kcal)} kcal</strong> · P ${fmt(v.p, 1)}g · C ${fmt(v.c, 1)}g · G ${fmt(v.g, 1)}g`;
+        }
+
+        foodIn.addEventListener('input', () => {
+          const m = findCatalogByName(foodIn.value);
+          if (m && !isCupUnit(unitSel.value)) unitSel.value = m.unit;
+          updatePreview();
+        });
+        amtIn.addEventListener('input', updatePreview);
+        unitSel.addEventListener('change', () => {
+          const isCup = isCupUnit(unitSel.value);
+          amtIn.disabled = isCup;
+          if (isCup) amtIn.value = 1;
+          updatePreview();
+        });
+
+        body.querySelector('#btnTqfAddCatalog').addEventListener('click', () => {
+          const temp = buildTempIng();
+          if (!temp) {
+            showToast('Selecciona un alimento válido del catálogo o búscalo en línea');
+            foodIn.focus();
+            return;
+          }
+          const v = calcIngredient(temp, 1);
+          const qtyDesc = isCupUnit(temp.unit) ? getUnitLabel(temp.unit) : `${temp.amount} ${getUnitLabel(temp.unit)}`;
+          const log = ensureDayLog(trackerDateKey);
+          log.items.push({
+            id: uid('tlog'),
+            mealName: mealSel.value,
+            name: temp.name,
+            icon: '🥗',
+            eaten: true,
+            servings: 1,
+            baseKcal: Math.round(v.kcal * 10) / 10,
+            baseP: Math.round(v.p * 10) / 10,
+            baseC: Math.round(v.c * 10) / 10,
+            baseG: Math.round(v.g * 10) / 10,
+            detail: qtyDesc
+          });
+          log.updatedAt = Date.now();
+          saveState();
+          closeModal();
+          renderDailyTracker();
+          showToast(`Registrado: ${temp.name} (${fmt(v.kcal)} kcal)`);
+        });
+
+        body.querySelector('#tqfOnlineBtn').addEventListener('click', () => {
+          const q = foodIn.value.trim();
+          const mealTarget = mealSel.value;
+          openOnlineFoodSearchModal({
+            title: `Buscar alimento para ${formatPrettyDate(trackerDateKey)}`,
+            initialQuery: q,
+            showQty: true,
+            defaultQty: Math.max(1, Number(amtIn.value) || 100),
+            onSelect: (food, qty) => {
+              upsertCatalogItem({
+                name: food.displayName,
+                unit: food.unit,
+                kcal: food.kcal,
+                p: food.p,
+                c: food.c,
+                g: food.g,
+                category: food.sourceLabel
+              });
+              const factor = qty / 100;
+              const log = ensureDayLog(trackerDateKey);
+              log.items.push({
+                id: uid('tlog'),
+                mealName: mealTarget,
+                name: food.displayName,
+                icon: '🌐',
+                eaten: true,
+                servings: 1,
+                baseKcal: Math.round(food.kcal * factor * 10) / 10,
+                baseP: Math.round(food.p * factor * 10) / 10,
+                baseC: Math.round(food.c * factor * 10) / 10,
+                baseG: Math.round(food.g * factor * 10) / 10,
+                detail: `${qty} ${food.unit}`
+              });
+              log.updatedAt = Date.now();
+              saveState();
+              closeModal();
+              renderDailyTracker();
+              showToast(`Registrado desde internet: ${food.displayName}`);
+            }
+          });
+        });
+
+        body.querySelector('#btnTqfAddManual').addEventListener('click', () => {
+          const name = body.querySelector('#tqmName').value.trim();
+          const kcal = Math.max(0, Number(body.querySelector('#tqmKcal').value) || 0);
+          if (!name || kcal <= 0) {
+            showToast('Escribe descripción y calorías');
+            return;
+          }
+          const p = Math.max(0, Number(body.querySelector('#tqmP').value) || 0);
+          const c = Math.max(0, Number(body.querySelector('#tqmC').value) || 0);
+          const g = Math.max(0, Number(body.querySelector('#tqmG').value) || 0);
+          const log = ensureDayLog(trackerDateKey);
+          log.items.push({
+            id: uid('tlog'),
+            mealName: mealSel.value,
+            name,
+            icon: '⚡',
+            eaten: true,
+            servings: 1,
+            baseKcal: kcal,
+            baseP: p,
+            baseC: c,
+            baseG: g,
+            detail: 'Registro rápido'
+          });
+          log.updatedAt = Date.now();
+          saveState();
+          closeModal();
+          renderDailyTracker();
+          showToast(`Registrado: ${name} (${fmt(kcal)} kcal)`);
+        });
+      }
+    });
+  }
+
+  // Static bindings for Daily Tracker
+  document.getElementById('btnDailyTracker').addEventListener('click', () => {
+    setActiveView(activeView === 'tracker' ? 'menus' : 'tracker');
+  });
+  document.getElementById('btnTrackerBackToMenus').addEventListener('click', () => setActiveView('menus'));
+
+  document.getElementById('btnLogMenuToday').addEventListener('click', () => {
+    trackerDateKey = getLocalDateKey();
+    openTrackerLoadMenuModal(state.activeMenuId);
+  });
+
+  document.getElementById('btnTrackerPrevDay').addEventListener('click', () => {
+    trackerDateKey = shiftDateKey(trackerDateKey, -1);
+    renderDailyTracker();
+  });
+  document.getElementById('btnTrackerNextDay').addEventListener('click', () => {
+    trackerDateKey = shiftDateKey(trackerDateKey, 1);
+    renderDailyTracker();
+  });
+  document.getElementById('btnTrackerToday').addEventListener('click', () => {
+    trackerDateKey = getLocalDateKey();
+    renderDailyTracker();
+  });
+  document.getElementById('trackerDateInput').addEventListener('change', e => {
+    if (e.target.value) {
+      trackerDateKey = e.target.value;
+      renderDailyTracker();
+    }
+  });
+
+  document.getElementById('trackerDayGoalInput').addEventListener('input', e => {
+    const val = Number(e.target.value);
+    if (val > 0) {
+      const log = ensureDayLog(trackerDateKey);
+      log.goal = val;
+      log.updatedAt = Date.now();
+      saveState();
+      renderTrackerSummary();
+      renderTrackerChartAndStats();
+    }
+  });
+
+  document.getElementById('btnWaterDec').addEventListener('click', () => {
+    const log = ensureDayLog(trackerDateKey);
+    log.waterGlasses = Math.max(0, (Number(log.waterGlasses) || 0) - 1);
+    log.updatedAt = Date.now();
+    saveState();
+    renderTrackerSummary();
+  });
+  document.getElementById('btnWaterInc').addEventListener('click', () => {
+    const log = ensureDayLog(trackerDateKey);
+    log.waterGlasses = (Number(log.waterGlasses) || 0) + 1;
+    log.updatedAt = Date.now();
+    saveState();
+    renderTrackerSummary();
+  });
+
+  document.getElementById('trackerWeightInput').addEventListener('input', e => {
+    const log = ensureDayLog(trackerDateKey);
+    log.weightKg = e.target.value;
+    log.updatedAt = Date.now();
+    saveState();
+    renderTrackerChartAndStats();
+  });
+
+  document.getElementById('trackerNoteInput').addEventListener('input', e => {
+    const log = ensureDayLog(trackerDateKey);
+    log.note = e.target.value;
+    log.updatedAt = Date.now();
+    saveState();
+  });
+
+  document.getElementById('btnTrackerLoadMenu').addEventListener('click', () => openTrackerLoadMenuModal());
+  document.getElementById('btnTrackerAddDish').addEventListener('click', openTrackerAddDishModal);
+  document.getElementById('btnTrackerAddQuick').addEventListener('click', openTrackerQuickFoodModal);
+
+  document.getElementById('btnTrackerToggleAll').addEventListener('click', () => {
+    const log = getDayLogReadonly(trackerDateKey);
+    if (!log.items || !log.items.length) return;
+    const dayLog = ensureDayLog(trackerDateKey);
+    const anyUneaten = dayLog.items.some(i => !i.eaten);
+    dayLog.items.forEach(i => (i.eaten = anyUneaten));
+    dayLog.updatedAt = Date.now();
+    saveState();
+    renderDailyTracker();
+    showToast(anyUneaten ? 'Todos marcados como comidos' : 'Todos desmarcados');
+  });
+
+  document.getElementById('btnTrackerCopyDay').addEventListener('click', () => {
+    const log = getDayLogReadonly(trackerDateKey);
+    const totals = calcDayLogTotals(log);
+    const goal = getTrackerDayGoal(log);
+    const lines = [
+      `=== SEGUIMIENTO DIARIO (${formatPrettyDate(trackerDateKey)}) ===`,
+      `Consumido: ${fmt(totals.kcal)} kcal / Meta: ${fmt(goal)} kcal`,
+      `Macros: Proteínas ${fmt(totals.p, 1)} g | Carbohidratos ${fmt(totals.c, 1)} g | Grasas ${fmt(totals.g, 1)} g`
+    ];
+    if (log.waterGlasses > 0) lines.push(`Agua: ${log.waterGlasses} vasos (${((log.waterGlasses * 250) / 1000).toFixed(2)} L)`);
+    if (Number(log.weightKg) > 0) lines.push(`Peso: ${log.weightKg} kg`);
+    if (log.note) lines.push(`Nota: ${log.note}`);
+    lines.push('');
+    (log.items || []).forEach(it => {
+      const v = calcTrackerItem(it);
+      const status = it.eaten ? '✅' : '⬜';
+      lines.push(`${status} [${it.mealName}] ${it.name}${Number(it.servings) !== 1 ? ` (${it.servings}×)` : ''} — ${fmt(v.kcal)} kcal`);
+    });
+    copyTextToClipboard(lines.join('\n'), 'Resumen del día copiado');
+  });
+
+  document.getElementById('btnTrackerClearDay').addEventListener('click', () => {
+    const log = getDayLogReadonly(trackerDateKey);
+    if (!log.items || !log.items.length) return;
+    if (!confirm(`¿Borrar todos los alimentos registrados del ${formatPrettyDate(trackerDateKey)}?`)) return;
+    const dayLog = ensureDayLog(trackerDateKey);
+    dayLog.items = [];
+    dayLog.updatedAt = Date.now();
+    saveState();
+    renderDailyTracker();
+    showToast('Registro del día limpiado');
+  });
+
+  document.querySelectorAll('#trackerRangePills .source-pill').forEach(pill => {
+    pill.addEventListener('click', () => {
+      trackerChartRange = Number(pill.dataset.trRange) || 7;
+      document.querySelectorAll('#trackerRangePills .source-pill').forEach(p =>
+        p.classList.toggle('active', p === pill)
+      );
+      renderTrackerChartAndStats();
+    });
+  });
+
+  // --------------------------------------------------------------------------
   // Initial Render
   // --------------------------------------------------------------------------
   function renderAll() {
@@ -5171,6 +6107,8 @@
     if (activeView === 'dishes') {
       renderDishBuilder();
       renderDishesLibrary();
+    } else if (activeView === 'tracker') {
+      renderDailyTracker();
     } else {
       updateDashboard();
       renderMeals();

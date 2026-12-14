@@ -208,7 +208,7 @@ button, input, select, textarea {
   gap: 12px;
 }
 
-.mobile-menu-toggle {
+.btn.mobile-menu-toggle {
   display: none;
 }
 
@@ -2378,6 +2378,420 @@ button, input, select, textarea {
   margin-top: 12px;
 }
 
+/* ==========================================================================
+   Vista: Seguimiento Diario de Calorías (Diario)
+   ========================================================================== */
+.tracker-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tracker-date-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 15px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.tracker-date-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tracker-date-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 9px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.tracker-date-pretty {
+  font-weight: 800;
+  font-size: 0.9rem;
+  color: var(--primary-text);
+  text-transform: capitalize;
+}
+
+.tracker-date-input {
+  border: none;
+  background: transparent;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  outline: none;
+  cursor: pointer;
+}
+
+.tracker-day-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.tracker-extras-row {
+  margin-top: 14px;
+  padding-top: 13px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.tracker-extra-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.82rem;
+}
+
+.tracker-note-box {
+  flex: 1;
+  min-width: 210px;
+}
+
+.extra-label {
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.extra-hint {
+  font-size: 0.75rem;
+  color: var(--text-light);
+  white-space: nowrap;
+}
+
+.water-count-val {
+  min-width: 30px;
+  text-align: center;
+  font-weight: 800;
+  font-size: 0.86rem;
+  color: var(--p-color);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  padding: 0 6px;
+}
+
+.tracker-weight-input {
+  width: 78px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  font-weight: 700;
+  font-size: 0.84rem;
+  text-align: center;
+  outline: none;
+}
+
+.tracker-note-input {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  font-size: 0.83rem;
+  outline: none;
+}
+
+.tracker-weight-input:focus,
+.tracker-note-input:focus {
+  border-color: var(--primary-text);
+  box-shadow: 0 0 0 3px var(--primary-ring);
+}
+
+.tracker-log-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tracker-log-container {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tracker-meal-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+
+.tracker-meal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.tracker-meal-head h4 {
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: var(--primary-text);
+}
+
+.tracker-entry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  transition: opacity 0.15s ease, background 0.14s ease;
+}
+
+.tracker-entry-row:last-child {
+  border-bottom: none;
+}
+
+.tracker-entry-row:hover {
+  background: var(--surface-hover);
+}
+
+.tracker-entry-row.uneaten {
+  opacity: 0.52;
+}
+
+.tracker-entry-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tracker-entry-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.tracker-entry-name {
+  font-weight: 700;
+  font-size: 0.89rem;
+  color: var(--text);
+}
+
+.tracker-entry-row.uneaten .tracker-entry-name {
+  text-decoration: line-through;
+}
+
+.tracker-entry-sub {
+  font-size: 0.74rem;
+  color: var(--text-light);
+  margin-top: 1px;
+}
+
+.tracker-entry-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.tracker-entry-kcal {
+  text-align: right;
+  min-width: 70px;
+}
+
+.tracker-entry-kcal strong {
+  display: block;
+  font-size: 0.88rem;
+  color: var(--primary-text);
+}
+
+.tracker-entry-kcal small {
+  font-size: 0.7rem;
+  color: var(--text-light);
+}
+
+/* Gráfica de historial */
+.tracker-chart-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  box-shadow: var(--shadow-sm);
+}
+
+.tracker-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.tracker-chart-head h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 800;
+}
+
+.tracker-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.tracker-stat-box {
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.tracker-stat-box small {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.tracker-stat-box strong {
+  display: block;
+  margin-top: 3px;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.tracker-bars-wrap {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  height: 175px;
+  padding: 24px 6px 26px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.tracker-goal-line {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  border-top: 1.5px dashed var(--primary-text);
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+.tracker-goal-line-lbl {
+  position: absolute;
+  right: 4px;
+  top: -16px;
+  font-size: 0.67rem;
+  font-weight: 800;
+  color: var(--primary-text);
+  background: var(--surface-subtle);
+  padding: 0 4px;
+}
+
+.tracker-bar-col {
+  flex: 1;
+  min-width: 34px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  position: relative;
+}
+
+.tracker-bar-val {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: var(--text-muted);
+}
+
+.tracker-bar-col.selected .tracker-bar-val {
+  color: var(--primary-text);
+}
+
+.tracker-bar-stick {
+  width: 100%;
+  max-width: 34px;
+  min-height: 4px;
+  border-radius: 7px 7px 3px 3px;
+  background: var(--track-bg);
+  transition: height 0.25s ease, transform 0.14s ease;
+}
+
+.tracker-bar-stick.ok {
+  background: linear-gradient(180deg, #14b8a6, #0f766e);
+}
+
+.tracker-bar-stick.over {
+  background: linear-gradient(180deg, #fb923c, #ea580c);
+}
+
+.tracker-bar-col.selected .tracker-bar-stick {
+  box-shadow: 0 0 0 2.5px var(--primary-text);
+  transform: translateY(-2px);
+}
+
+.tracker-bar-day {
+  position: absolute;
+  bottom: -21px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.tracker-bar-col.selected .tracker-bar-day {
+  color: var(--primary-text);
+  font-weight: 800;
+}
+
+@media (max-width: 780px) {
+  .tracker-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tracker-entry-row {
+    flex-wrap: wrap;
+    padding: 9px 11px;
+    gap: 6px;
+  }
+
+  .tracker-entry-right {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
 /* Toast */
 .toast-container {
   position: fixed;
@@ -2441,7 +2855,7 @@ button, input, select, textarea {
     display: none;
   }
 
-  .mobile-menu-toggle {
+  .btn.mobile-menu-toggle {
     display: inline-flex;
     padding: 6px 11px;
     font-size: 0.82rem;
