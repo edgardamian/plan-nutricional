@@ -92,6 +92,7 @@
             // Ajustar automáticamente aderezos de lote a 30 ml consumidos la primera vez
             (m.meals || []).forEach(ml => {
               (ml.dishes || []).forEach(d => {
+                if (d.icon === '🫓') d.icon = '🌽';
                 if (
                   !d.portionMode &&
                   String(d.name || '').toLowerCase().includes('aderezo')
@@ -1594,7 +1595,7 @@
         </div>
       `,
       footerHtml: `
-        <button class="btn btn-soft" id="edSaveAsIng" style="margin-right:auto;" title="Calcular calorías por 100 ml/g del lote completo y guardarlo en el catálogo de alimentos">🫙 Como ingrediente</button>
+        <button class="btn btn-soft" id="edSaveAsIng" style="margin-right:auto;" title="Calcular calorías por 100 ml/g del lote completo y guardarlo en el catálogo de alimentos">⚖️ Como ingrediente</button>
         <button class="btn btn-soft" id="edSaveLibrary" title="Guardar copia en Mis Platillos para reutilizarlo en otros menús">⭐ En Mis Platillos</button>
         <button class="btn btn-soft" id="edDuplicate">📑 Duplicar</button>
         <button class="btn btn-ghost" id="edCancel">Cancelar</button>
@@ -3719,7 +3720,7 @@
             <div class="recipe-card-footer">
               <button type="button" class="btn btn-primary btn-sm" data-lib-act="add-to-menu" data-lib-idx="${idx}">➕ Agregar a un menú</button>
               <div class="recipe-card-actions">
-                <button type="button" class="icon-btn-sm" data-lib-act="as-ing" data-lib-idx="${idx}" title="Convertir receta/lote a ingrediente del catálogo (por 100 ml/g)">🫙</button>
+                <button type="button" class="icon-btn-sm" data-lib-act="as-ing" data-lib-idx="${idx}" title="Convertir receta/lote a ingrediente del catálogo (por 100 ml/g)">⚖️</button>
                 <button type="button" class="icon-btn-sm" data-lib-act="copy" data-lib-idx="${idx}" title="Copiar texto del platillo">📋</button>
                 <button type="button" class="icon-btn-sm" data-lib-act="edit" data-lib-idx="${idx}" title="${item.isCustom ? 'Editar platillo' : 'Cargar como base para editar y guardar copia'}">✏️</button>
                 <button type="button" class="icon-btn-sm" data-lib-act="dup" data-lib-idx="${idx}" title="Duplicar en Mis Platillos">📑</button>
@@ -3997,7 +3998,7 @@
     const defaultName = `${dishObj.name.trim()} (casero)`;
 
     openModal({
-      title: '🫙 Guardar receta/lote como ingrediente (por 100 ml/g)',
+      title: '⚖️ Guardar receta/lote como ingrediente (por 100 ml/g)',
       bodyHtml: `
         <p style="margin-top:0;font-size:0.84rem;color:var(--text-muted);">
           Ideal para <strong>aderezos, salsas o lotes grandes</strong>: calculamos sus calorías por cada <strong>100 ml/g</strong> para que luego solo agregues los <strong>30 ml</strong> (o la porción que consumas) en cualquier ensalada o platillo.
@@ -4082,7 +4083,7 @@
           item.cupGrams = v.unit === 'ml' ? 240 : 150;
           saveState();
           closeModal();
-          showToast(`🫙 Guardado en catálogo: ${name} (${fmt(v.kcal)} kcal/100${v.unit})`);
+          showToast(`⚖️ Guardado en catálogo: ${name} (${fmt(v.kcal)} kcal/100${v.unit})`);
         });
       }
     });

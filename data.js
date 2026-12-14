@@ -237,7 +237,7 @@ window.createDefaultMenus = function () {
               ing('zanahoria', 10, '0.1 taza'),
               ing('aceite_oliva', 5, '1 cucharadita')
             ]),
-            dish('Tortilla de maíz', '🫓', [
+            dish('Tortilla de maíz', '🌽', [
               ing('tortilla', 66, '3 piezas')
             ]),
             dish('Agua de jamaica', '🍷', [
@@ -319,7 +319,7 @@ window.createDefaultMenus = function () {
               ing('chile_serrano', 1),
               ing('pimienta_negra', 1, '⅕ cucharadita')
             ]),
-            dish('Tortilla de maíz', '🫓', [
+            dish('Tortilla de maíz', '🌽', [
               ing('tortilla', 66, '3 piezas')
             ]),
             dish('Café', '☕', [
@@ -458,7 +458,7 @@ window.createDefaultMenus = function () {
               ing('queso_panela', 40, '1 rebanada'),
               ing('aceite_aerosol', 5)
             ]),
-            dish('Tortilla de maíz', '🫓', [
+            dish('Tortilla de maíz', '🌽', [
               ing('tortilla', 66, '3 piezas')
             ]),
             dish('Ensalada de verduras', '🥗', [
