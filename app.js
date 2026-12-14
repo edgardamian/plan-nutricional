@@ -48,13 +48,14 @@
           if (!Array.isArray(parsed.catalog) || parsed.catalog.length === 0) {
             parsed.catalog = clone(window.FOOD_CATALOG);
           } else {
-            // Sincronizar cupGrams y nuevos alimentos base (como Aderezo de chipotle casero)
+            // Sincronizar cupGrams, pieceGrams y nuevos alimentos base
             parsed.catalog.forEach(item => {
-              if (!item.cupGrams) {
-                const def = (window.FOOD_CATALOG || []).find(
-                  f => f.id === item.id || f.name.trim().toLowerCase() === String(item.name || '').trim().toLowerCase()
-                );
-                if (def && def.cupGrams) item.cupGrams = def.cupGrams;
+              const def = (window.FOOD_CATALOG || []).find(
+                f => f.id === item.id || f.name.trim().toLowerCase() === String(item.name || '').trim().toLowerCase()
+              );
+              if (def) {
+                if (!item.cupGrams && def.cupGrams) item.cupGrams = def.cupGrams;
+                if (!item.pieceGrams && def.pieceGrams) item.pieceGrams = def.pieceGrams;
               }
             });
             const hasChipotleIng = parsed.catalog.some(f => f.id === 'aderezo_chipotle_casero');
@@ -100,6 +101,34 @@
                   d.portionMode = 'amount';
                   d.consumedAmount = 30;
                   d.consumedUnit = 'ml';
+                }
+                // Convertir platillos individuales de Tortilla de maíz / Bolillo a 1 pieza por defecto
+                const dName = String(d.name || '').trim().toLowerCase();
+                if (
+                  dName === 'tortilla de maíz' &&
+                  Array.isArray(d.ingredients) &&
+                  d.ingredients.length === 1 &&
+                  d.ingredients[0].unit === 'g' &&
+                  Number(d.ingredients[0].amount) === 66
+                ) {
+                  d.ingredients[0].amount = 1;
+                  d.ingredients[0].unit = 'pza';
+                  d.ingredients[0].baseUnit = 'g';
+                  d.ingredients[0].pieceGrams = 30;
+                  d.ingredients[0].measure = '1 pieza (~30 g)';
+                }
+                if (
+                  dName === 'bolillo' &&
+                  Array.isArray(d.ingredients) &&
+                  d.ingredients.length === 1 &&
+                  d.ingredients[0].unit === 'g' &&
+                  [80, 60, 30.8].includes(Number(d.ingredients[0].amount))
+                ) {
+                  d.ingredients[0].amount = 1;
+                  d.ingredients[0].unit = 'pza';
+                  d.ingredients[0].baseUnit = 'g';
+                  d.ingredients[0].pieceGrams = 60;
+                  d.ingredients[0].measure = '1 pieza (~60 g)';
                 }
               });
             });
@@ -269,8 +298,29 @@
     return getIngredientBaseUnit(ing) === 'ml' ? 240 : 150;
   }
 
+  function getPieceGrams(ing) {
+    if (!ing) return 0;
+    if (ing.baseUnit === 'pza') return 0;
+    const explicit = Number(ing.pieceGrams);
+    if (Number.isFinite(explicit) && explicit > 0) return explicit;
+    const clean = String(ing.name || '').trim().toLowerCase();
+    const sources = [state.catalog || [], window.FOOD_CATALOG || []];
+    for (const list of sources) {
+      const hit =
+        (ing.catalogId && list.find(f => f.id === ing.catalogId && Number(f.pieceGrams) > 0)) ||
+        (clean && list.find(f => f.name.trim().toLowerCase() === clean && Number(f.pieceGrams) > 0));
+      if (hit) return Number(hit.pieceGrams);
+    }
+    return 0;
+  }
+
   function formatIngBaseLabel(ing) {
     if (ing.unit === 'pza') {
+      const pg = getPieceGrams(ing);
+      if (pg > 0) {
+        const pKcal = (Number(ing.kcal100) || 0) * (pg / 100);
+        return `${fmt(pKcal)} / pza (${Math.round(pg)}g)`;
+      }
       return `${fmt(ing.kcal100)} / pza`;
     }
     if (isCupUnit(ing.unit)) {
@@ -285,13 +335,15 @@
     const oldUnit = ing.unit;
     if (oldUnit === newUnit) return;
 
-    // Guardar unidad base g/ml antes de cambiar a taza
+    // Guardar unidad base g/ml antes de cambiar a taza o pza
     if (oldUnit === 'g' || oldUnit === 'ml') {
       ing.baseUnit = oldUnit;
     }
 
     const cupG = getCupGrams(ing);
     ing.cupGrams = cupG;
+    const pieceG = getPieceGrams(ing);
+    if (pieceG > 0) ing.pieceGrams = pieceG;
 
     // Al elegir una medida de taza (ej. ½ taza, ¼ taza, 1 taza), esa medida ES la cantidad exacta
     if (isCupUnit(newUnit)) {
@@ -300,7 +352,7 @@
       return;
     }
 
-    // Al volver de taza a g / ml, convertir exactamente a los gramos/ml equivalentes
+    // Al volver de taza o pza a g / ml, convertir a los gramos/ml equivalentes
     if (isCupUnit(oldUnit) && (newUnit === 'g' || newUnit === 'ml')) {
       const grams = (Number(ing.amount) || 1) * CUP_UNIT_FACTORS[oldUnit] * cupG;
       ing.unit = newUnit;
@@ -308,9 +360,22 @@
       return;
     }
 
-    if (newUnit === 'pza' && (oldUnit === 'g' || oldUnit === 'ml' || isCupUnit(oldUnit))) {
+    if (oldUnit === 'pza' && (newUnit === 'g' || newUnit === 'ml') && pieceG > 0) {
       ing.unit = newUnit;
-      ing.amount = 1;
+      ing.amount = Math.round((Number(ing.amount) || 1) * pieceG);
+      return;
+    }
+
+    if (newUnit === 'pza' && (oldUnit === 'g' || oldUnit === 'ml' || isCupUnit(oldUnit))) {
+      const curGrams = isCupUnit(oldUnit)
+        ? (Number(ing.amount) || 1) * CUP_UNIT_FACTORS[oldUnit] * cupG
+        : Number(ing.amount) || 0;
+      ing.unit = newUnit;
+      if (pieceG > 0 && curGrams > 0) {
+        ing.amount = Math.max(0.5, Math.round((curGrams / pieceG) * 2) / 2);
+      } else {
+        ing.amount = 1;
+      }
       return;
     }
 
@@ -325,7 +390,8 @@
     const mult = Number(servings) || 1;
     let factor;
     if (ing.unit === 'pza') {
-      factor = amount * mult;
+      const pg = getPieceGrams(ing);
+      factor = pg > 0 ? (amount * pg * mult) / 100 : amount * mult;
     } else if (isCupUnit(ing.unit)) {
       const grams = amount * CUP_UNIT_FACTORS[ing.unit] * getCupGrams(ing) * mult;
       factor = grams / 100;
@@ -347,7 +413,8 @@
         return sum + amt * CUP_UNIT_FACTORS[ing.unit] * getCupGrams(ing);
       }
       if (ing.unit === 'pza') {
-        return sum + amt * 50;
+        const pg = getPieceGrams(ing);
+        return sum + amt * (pg > 0 ? pg : 50);
       }
       return sum + amt;
     }, 0);
@@ -746,7 +813,7 @@
     const totalYield = Math.round(getDishEffectiveYield(dish));
     const consumedVal = dish.consumedAmount ?? 30;
     const consumedUnit = dish.consumedUnit || inferBatchUnit(dish);
-    const servingsOptions = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+    const servingsOptions = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 5, 6];
 
     const rowsHtml = dish.ingredients
       .map(ing => {
@@ -1054,6 +1121,9 @@
             renderMeals();
             updateDashboard();
           } else {
+            const row = sel.closest('tr');
+            const amtInp = row ? row.querySelector('[data-action="ing-amount"]') : null;
+            if (amtInp) amtInp.value = ing.amount;
             updateLiveTotalsInPlace();
           }
         }
@@ -1164,6 +1234,7 @@
             unit,
             baseUnit: match.unit,
             cupGrams: match.cupGrams || (match.unit === 'ml' ? 240 : 150),
+            pieceGrams: match.pieceGrams || null,
             measure: '',
             kcal100: match.kcal,
             p100: match.p,
@@ -1333,7 +1404,9 @@
     const ing = findIng(mealId, dishId, ingId);
     if (!ing) return;
     const baseU = getIngredientBaseUnit(ing);
-    const baseUnit = ing.unit === 'pza' ? 'por pieza' : `por cada 100 ${baseU}`;
+    // Guardar también peso por pieza al editar valores nutricionales si aplica
+    const pg = getPieceGrams(ing);
+    const baseUnit = ing.unit === 'pza' && pg <= 0 ? 'por pieza' : `por cada 100 ${baseU}`;
     const cupG = getCupGrams(ing);
 
     openModal({
@@ -3381,6 +3454,9 @@
             if (wasCup !== nowCup) {
               renderDishBuilder();
             } else {
+              const row = sel.closest('tr');
+              const amtInp = row ? row.querySelector('[data-bact="amount"]') : null;
+              if (amtInp) amtInp.value = item.amount;
               updateBuilderLiveTotals();
             }
           }
@@ -3423,7 +3499,9 @@
 
   function openBuilderIngNutrModal(ing) {
     const baseU = getIngredientBaseUnit(ing);
-    const baseUnit = ing.unit === 'pza' ? 'por pieza' : `por cada 100 ${baseU}`;
+    // Guardar también peso por pieza al editar valores nutricionales si aplica
+    const pg = getPieceGrams(ing);
+    const baseUnit = ing.unit === 'pza' && pg <= 0 ? 'por pieza' : `por cada 100 ${baseU}`;
     const cupG = getCupGrams(ing);
     openModal({
       title: `Valores nutricionales: ${ing.name}`,
@@ -4148,6 +4226,9 @@
         const grams = Math.round(qtyTotal * CUP_UNIT_FACTORS[ing.unit] * getCupGrams(ing));
         const cupText = mult === 1 ? unitLbl : `${mult} × ${unitLbl}`;
         lines.push(`${indent}  - ${ing.name}: ${cupText} (~${grams} ${getIngredientBaseUnit(ing)})${meas} (${fmt(it.kcal)} kcal)`);
+      } else if (ing.unit === 'pza' && getPieceGrams(ing) > 0) {
+        const grams = Math.round(qtyTotal * getPieceGrams(ing));
+        lines.push(`${indent}  - ${ing.name}: ${qtyTotal} ${unitLbl} (~${grams} g)${meas} (${fmt(it.kcal)} kcal)`);
       } else {
         lines.push(`${indent}  - ${ing.name}: ${qtyTotal} ${unitLbl}${meas} (${fmt(it.kcal)} kcal)`);
       }
@@ -5433,7 +5514,7 @@
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
     });
 
-    const servChoices = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+    const servChoices = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 6];
 
     container.innerHTML = orderedNames
       .map(mealName => {

@@ -10,29 +10,29 @@ window.FOOD_CATALOG = [
   { id: 'leche_santa_clara_desl', name: 'Leche deslactosada Santa Clara', unit: 'ml', cupGrams: 240, kcal: 46, p: 3.1, c: 4.8, g: 1.6, category: 'Lácteos' },
   { id: 'leche_entera', name: 'Leche entera', unit: 'ml', cupGrams: 240, kcal: 61, p: 3.2, c: 4.8, g: 3.3, category: 'Lácteos' },
   { id: 'leche_almendra', name: 'Leche de almendra sin azúcar', unit: 'ml', cupGrams: 240, kcal: 15, p: 0.6, c: 0.6, g: 1.2, category: 'Lácteos' },
-  { id: 'queso_panela', name: 'Queso panela', unit: 'g', kcal: 256, p: 18.5, c: 2.5, g: 19.0, category: 'Lácteos' },
-  { id: 'queso_panela_light', name: 'Queso Panela Lala Light', unit: 'g', kcal: 185, p: 20.0, c: 3.0, g: 10.0, category: 'Lácteos' },
-  { id: 'queso_oaxaca', name: 'Queso oaxaca', unit: 'g', kcal: 315, p: 23.0, c: 2.0, g: 24.0, category: 'Lácteos' },
-  { id: 'queso_oaxaca_lala', name: 'Queso oaxaca LALA', unit: 'g', kcal: 315, p: 23.0, c: 2.0, g: 24.0, category: 'Lácteos' },
-  { id: 'queso_oaxaca_light', name: 'Queso Oaxaca Lala light', unit: 'g', kcal: 220, p: 25.0, c: 2.5, g: 12.0, category: 'Lácteos' },
-  { id: 'queso_oaxaca_bajo_grasa', name: 'Queso oaxaca bajo en grasa', unit: 'g', kcal: 220, p: 25.0, c: 2.5, g: 12.0, category: 'Lácteos' },
+  { id: 'queso_panela', name: 'Queso panela', unit: 'g', pieceGrams: 30, kcal: 256, p: 18.5, c: 2.5, g: 19.0, category: 'Lácteos' },
+  { id: 'queso_panela_light', name: 'Queso Panela Lala Light', unit: 'g', pieceGrams: 30, kcal: 185, p: 20.0, c: 3.0, g: 10.0, category: 'Lácteos' },
+  { id: 'queso_oaxaca', name: 'Queso oaxaca', unit: 'g', pieceGrams: 30, kcal: 315, p: 23.0, c: 2.0, g: 24.0, category: 'Lácteos' },
+  { id: 'queso_oaxaca_lala', name: 'Queso oaxaca LALA', unit: 'g', pieceGrams: 30, kcal: 315, p: 23.0, c: 2.0, g: 24.0, category: 'Lácteos' },
+  { id: 'queso_oaxaca_light', name: 'Queso Oaxaca Lala light', unit: 'g', pieceGrams: 30, kcal: 220, p: 25.0, c: 2.5, g: 12.0, category: 'Lácteos' },
+  { id: 'queso_oaxaca_bajo_grasa', name: 'Queso oaxaca bajo en grasa', unit: 'g', pieceGrams: 30, kcal: 220, p: 25.0, c: 2.5, g: 12.0, category: 'Lácteos' },
   { id: 'queso_cottage', name: 'Queso cottage bajo en grasa', unit: 'g', cupGrams: 225, kcal: 82, p: 11.0, c: 4.3, g: 2.3, category: 'Lácteos' },
   { id: 'crema_agria_sin_grasa', name: 'Crema agria, sin grasa', unit: 'ml', cupGrams: 230, kcal: 74, p: 3.1, c: 15.6, g: 0.0, category: 'Lácteos' },
   { id: 'yogurt_natural', name: 'Yogurt natural sin azúcar', unit: 'ml', cupGrams: 204, kcal: 61, p: 3.5, c: 4.7, g: 3.3, category: 'Lácteos' },
   { id: 'yogurt_griego', name: 'Yogurt griego natural sin azúcar', unit: 'g', cupGrams: 240, kcal: 59, p: 10.0, c: 3.6, g: 0.4, category: 'Lácteos' },
 
   // Proteínas / Alimentos de origen animal y vegetal
-  { id: 'huevo_frito', name: 'Huevo entero frito', unit: 'g', kcal: 196, p: 13.6, c: 0.8, g: 14.8, category: 'Proteínas' },
-  { id: 'huevo_cocido', name: 'Huevo entero cocido', unit: 'g', kcal: 155, p: 12.6, c: 1.1, g: 10.6, category: 'Proteínas' },
-  { id: 'huevo_fresco', name: 'Huevo entero fresco', unit: 'g', kcal: 143, p: 12.6, c: 0.7, g: 9.5, category: 'Proteínas' },
-  { id: 'clara_huevo', name: 'Clara de huevo', unit: 'g', kcal: 52, p: 10.9, c: 0.7, g: 0.2, category: 'Proteínas' },
+  { id: 'huevo_frito', name: 'Huevo entero frito', unit: 'g', pieceGrams: 46, kcal: 196, p: 13.6, c: 0.8, g: 14.8, category: 'Proteínas' },
+  { id: 'huevo_cocido', name: 'Huevo entero cocido', unit: 'g', pieceGrams: 44, kcal: 155, p: 12.6, c: 1.1, g: 10.6, category: 'Proteínas' },
+  { id: 'huevo_fresco', name: 'Huevo entero fresco', unit: 'g', pieceGrams: 50, kcal: 143, p: 12.6, c: 0.7, g: 9.5, category: 'Proteínas' },
+  { id: 'clara_huevo', name: 'Clara de huevo', unit: 'g', pieceGrams: 33, kcal: 52, p: 10.9, c: 0.7, g: 0.2, category: 'Proteínas' },
   { id: 'pechuga_empanizada', name: 'Pechuga de pollo empanizada', unit: 'g', kcal: 225, p: 21.0, c: 12.5, g: 10.0, category: 'Proteínas' },
   { id: 'pechuga_asada', name: 'Pechuga de pollo, asada', unit: 'g', kcal: 165, p: 31.0, c: 0.0, g: 3.6, category: 'Proteínas' },
   { id: 'pechuga_pollo', name: 'Pechuga de pollo', unit: 'g', kcal: 165, p: 31.0, c: 0.0, g: 3.6, category: 'Proteínas' },
   { id: 'bistec_res', name: 'Bistec de res', unit: 'g', kcal: 190, p: 26.0, c: 0.0, g: 9.0, category: 'Proteínas' },
   { id: 'carne_res_prom', name: 'Carne de res promedio', unit: 'g', kcal: 190, p: 26.0, c: 0.0, g: 9.0, category: 'Proteínas' },
   { id: 'bistec_sin_grasa', name: 'Bistec de res sin grasa', unit: 'g', kcal: 158, p: 27.0, c: 0.0, g: 5.0, category: 'Proteínas' },
-  { id: 'jamon_pavo', name: 'Jamón de pavo', unit: 'g', kcal: 110, p: 16.5, c: 3.0, g: 3.5, category: 'Proteínas' },
+  { id: 'jamon_pavo', name: 'Jamón de pavo', unit: 'g', pieceGrams: 21, kcal: 110, p: 16.5, c: 3.0, g: 3.5, category: 'Proteínas' },
   { id: 'atun_agua', name: 'Atún en agua, drenado', unit: 'ml', kcal: 116, p: 25.5, c: 0.0, g: 0.8, category: 'Proteínas' },
   { id: 'tofu_morinu', name: 'Tofu extra firme mori nu', unit: 'g', kcal: 65, p: 7.5, c: 1.8, g: 3.0, category: 'Proteínas' },
   { id: 'salmon_asado', name: 'Salmón a la plancha', unit: 'g', kcal: 208, p: 20.4, c: 0.0, g: 13.4, category: 'Proteínas' },
@@ -43,32 +43,32 @@ window.FOOD_CATALOG = [
   { id: 'lentejas_cocidas', name: 'Lentejas cocidas', unit: 'g', cupGrams: 198, kcal: 116, p: 9.0, c: 20.1, g: 0.4, category: 'Leguminosas' },
 
   // Cereales, panes y granos
-  { id: 'tortilla_maiz', name: 'Tortilla de maíz', unit: 'g', kcal: 218, p: 5.7, c: 44.6, g: 2.9, category: 'Cereales' },
-  { id: 'tortilla', name: 'Tortilla', unit: 'g', kcal: 218, p: 5.7, c: 44.6, g: 2.9, category: 'Cereales' },
-  { id: 'tortilla_harina_burrito', name: 'Tortillas de Harina de Trigo Burritos', unit: 'g', kcal: 306, p: 8.2, c: 51.0, g: 7.5, category: 'Cereales' },
-  { id: 'tortilla_nopal', name: 'Tortilla de nopal', unit: 'g', kcal: 110, p: 3.0, c: 22.0, g: 1.0, category: 'Cereales' },
+  { id: 'tortilla_maiz', name: 'Tortilla de maíz', unit: 'g', pieceGrams: 30, kcal: 218, p: 5.7, c: 44.6, g: 2.9, category: 'Cereales' },
+  { id: 'tortilla', name: 'Tortilla', unit: 'g', pieceGrams: 30, kcal: 218, p: 5.7, c: 44.6, g: 2.9, category: 'Cereales' },
+  { id: 'tortilla_harina_burrito', name: 'Tortillas de Harina de Trigo Burritos', unit: 'g', pieceGrams: 42, kcal: 306, p: 8.2, c: 51.0, g: 7.5, category: 'Cereales' },
+  { id: 'tortilla_nopal', name: 'Tortilla de nopal', unit: 'g', pieceGrams: 30, kcal: 110, p: 3.0, c: 22.0, g: 1.0, category: 'Cereales' },
   { id: 'avena_cruda', name: 'Avena cruda en hojuelas', unit: 'g', cupGrams: 40, kcal: 389, p: 16.9, c: 66.3, g: 6.9, category: 'Cereales' },
   { id: 'amaranto', name: 'Amaranto', unit: 'g', cupGrams: 35, kcal: 371, p: 13.6, c: 65.3, g: 7.0, category: 'Cereales' },
   { id: 'arroz_rojo', name: 'Arroz rojo, cocido', unit: 'g', cupGrams: 160, kcal: 142, p: 2.7, c: 28.0, g: 2.1, category: 'Cereales' },
   { id: 'arroz_blanco', name: 'Arroz blanco cocido', unit: 'g', cupGrams: 160, kcal: 130, p: 2.7, c: 28.2, g: 0.3, category: 'Cereales' },
   { id: 'arroz_integral', name: 'Arroz integral cocido', unit: 'g', cupGrams: 195, kcal: 111, p: 2.6, c: 23.0, g: 0.9, category: 'Cereales' },
   { id: 'pasta_integral', name: 'Pasta integral cocida', unit: 'g', cupGrams: 140, kcal: 124, p: 5.3, c: 26.5, g: 0.5, category: 'Cereales' },
-  { id: 'galletas_arroz', name: 'Galletas de arroz', unit: 'g', kcal: 387, p: 8.2, c: 81.5, g: 2.8, category: 'Cereales' },
-  { id: 'pan_centeno', name: 'Pan de centeno', unit: 'g', kcal: 259, p: 8.5, c: 48.3, g: 3.3, category: 'Cereales' },
-  { id: 'pan_caja', name: 'Pan de caja', unit: 'g', kcal: 266, p: 8.9, c: 49.4, g: 3.3, category: 'Cereales' },
-  { id: 'pan_integral', name: 'Pan de caja integral', unit: 'g', kcal: 247, p: 13.0, c: 41.3, g: 3.4, category: 'Cereales' },
-  { id: 'bolillo', name: 'Bolillo', unit: 'g', kcal: 274, p: 8.8, c: 54.0, g: 2.0, category: 'Cereales' },
-  { id: 'bolillo_sin_migajon', name: 'Bolillo sin migajón', unit: 'g', kcal: 274, p: 8.8, c: 54.0, g: 2.0, category: 'Cereales' },
-  { id: 'hotcake', name: 'Hotcake', unit: 'g', kcal: 227, p: 6.4, c: 28.3, g: 9.7, category: 'Cereales' },
+  { id: 'galletas_arroz', name: 'Galletas de arroz', unit: 'g', pieceGrams: 9, kcal: 387, p: 8.2, c: 81.5, g: 2.8, category: 'Cereales' },
+  { id: 'pan_centeno', name: 'Pan de centeno', unit: 'g', pieceGrams: 30, kcal: 259, p: 8.5, c: 48.3, g: 3.3, category: 'Cereales' },
+  { id: 'pan_caja', name: 'Pan de caja', unit: 'g', pieceGrams: 30, kcal: 266, p: 8.9, c: 49.4, g: 3.3, category: 'Cereales' },
+  { id: 'pan_integral', name: 'Pan de caja integral', unit: 'g', pieceGrams: 30, kcal: 247, p: 13.0, c: 41.3, g: 3.4, category: 'Cereales' },
+  { id: 'bolillo', name: 'Bolillo', unit: 'g', pieceGrams: 60, kcal: 274, p: 8.8, c: 54.0, g: 2.0, category: 'Cereales' },
+  { id: 'bolillo_sin_migajon', name: 'Bolillo sin migajón', unit: 'g', pieceGrams: 60, kcal: 274, p: 8.8, c: 54.0, g: 2.0, category: 'Cereales' },
+  { id: 'hotcake', name: 'Hotcake', unit: 'g', pieceGrams: 40, kcal: 227, p: 6.4, c: 28.3, g: 9.7, category: 'Cereales' },
   { id: 'quinoa_cocida', name: 'Quinoa cocida', unit: 'g', cupGrams: 185, kcal: 120, p: 4.4, c: 21.3, g: 1.9, category: 'Cereales' },
   { id: 'papa_cocida', name: 'Papa cocida', unit: 'g', cupGrams: 155, kcal: 87, p: 1.9, c: 20.1, g: 0.1, category: 'Cereales' },
 
   // Frutas
-  { id: 'platano', name: 'Plátano', unit: 'g', cupGrams: 150, kcal: 89, p: 1.1, c: 22.8, g: 0.3, category: 'Frutas' },
-  { id: 'fresas', name: 'Fresas', unit: 'g', cupGrams: 150, kcal: 32, p: 0.7, c: 7.7, g: 0.3, category: 'Frutas' },
+  { id: 'platano', name: 'Plátano', unit: 'g', cupGrams: 150, pieceGrams: 120, kcal: 89, p: 1.1, c: 22.8, g: 0.3, category: 'Frutas' },
+  { id: 'fresas', name: 'Fresas', unit: 'g', cupGrams: 150, pieceGrams: 12, kcal: 32, p: 0.7, c: 7.7, g: 0.3, category: 'Frutas' },
   { id: 'mora_azul', name: 'Mora azul', unit: 'g', cupGrams: 148, kcal: 57, p: 0.7, c: 14.5, g: 0.3, category: 'Frutas' },
   { id: 'melon_casaba', name: 'Melón casaba (blanco)', unit: 'g', cupGrams: 150, kcal: 28, p: 1.1, c: 6.6, g: 0.1, category: 'Frutas' },
-  { id: 'manzana', name: 'Manzana', unit: 'g', cupGrams: 125, kcal: 52, p: 0.3, c: 13.8, g: 0.2, category: 'Frutas' },
+  { id: 'manzana', name: 'Manzana', unit: 'g', cupGrams: 125, pieceGrams: 150, kcal: 52, p: 0.3, c: 13.8, g: 0.2, category: 'Frutas' },
   { id: 'papaya', name: 'Papaya picada', unit: 'g', cupGrams: 145, kcal: 43, p: 0.5, c: 10.8, g: 0.3, category: 'Frutas' },
   { id: 'sandia', name: 'Sandía', unit: 'g', cupGrams: 152, kcal: 30, p: 0.6, c: 7.6, g: 0.2, category: 'Frutas' },
   { id: 'mango', name: 'Mango', unit: 'g', cupGrams: 165, kcal: 60, p: 0.8, c: 15.0, g: 0.4, category: 'Frutas' },
@@ -102,7 +102,7 @@ window.FOOD_CATALOG = [
   { id: 'calabacita', name: 'Calabacita cocida', unit: 'g', cupGrams: 180, kcal: 17, p: 1.2, c: 3.1, g: 0.3, category: 'Verduras' },
 
   // Grasas y semillas
-  { id: 'aguacate', name: 'Aguacate', unit: 'g', kcal: 160, p: 2.0, c: 8.5, g: 14.7, category: 'Grasas' },
+  { id: 'aguacate', name: 'Aguacate', unit: 'g', pieceGrams: 94, kcal: 160, p: 2.0, c: 8.5, g: 14.7, category: 'Grasas' },
   { id: 'aceite_canola', name: 'Aceite de canola', unit: 'ml', kcal: 884, p: 0.0, c: 0.0, g: 100.0, category: 'Grasas' },
   { id: 'aceite_oliva', name: 'Aceite de oliva', unit: 'ml', kcal: 884, p: 0.0, c: 0.0, g: 100.0, category: 'Grasas' },
   { id: 'aceite', name: 'Aceite', unit: 'ml', kcal: 884, p: 0.0, c: 0.0, g: 100.0, category: 'Grasas' },
@@ -131,14 +131,14 @@ window.FOOD_CATALOG = [
 ];
 
 // Helper interno para construir ingredientes desde el catálogo
-function ing(catalogId, amount, measure = '') {
+function ing(catalogId, amount, measure = '', unitOverride = '') {
   const item = window.FOOD_CATALOG.find(f => f.id === catalogId);
   if (!item) {
     return {
       id: 'ing_' + Math.random().toString(36).slice(2, 9),
       name: catalogId,
       amount,
-      unit: 'g',
+      unit: unitOverride || 'g',
       measure,
       kcal100: 100,
       p100: 0,
@@ -151,9 +151,10 @@ function ing(catalogId, amount, measure = '') {
     catalogId: item.id,
     name: item.name,
     amount,
-    unit: item.unit,
+    unit: unitOverride || item.unit,
     baseUnit: item.unit,
     cupGrams: item.cupGrams || (item.unit === 'ml' ? 240 : 150),
+    pieceGrams: item.pieceGrams || null,
     measure,
     kcal100: item.kcal,
     p100: item.p,
@@ -238,7 +239,7 @@ window.createDefaultMenus = function () {
               ing('aceite_oliva', 5, '1 cucharadita')
             ]),
             dish('Tortilla de maíz', '🌽', [
-              ing('tortilla', 66, '3 piezas')
+              ing('tortilla', 1, '1 pieza (~30 g)', 'pza')
             ]),
             dish('Agua de jamaica', '🍷', [
               ing('agua_jamaica', 250),
@@ -320,7 +321,7 @@ window.createDefaultMenus = function () {
               ing('pimienta_negra', 1, '⅕ cucharadita')
             ]),
             dish('Tortilla de maíz', '🌽', [
-              ing('tortilla', 66, '3 piezas')
+              ing('tortilla', 1, '1 pieza (~30 g)', 'pza')
             ]),
             dish('Café', '☕', [
               ing('agua', 240, '1 taza'),
@@ -351,7 +352,7 @@ window.createDefaultMenus = function () {
               { portionMode: 'amount', consumedAmount: 30, consumedUnit: 'ml' }
             ),
             dish('Bolillo', '🥖', [
-              ing('bolillo', 80, '1 ⅓ piezas')
+              ing('bolillo', 1, '1 pieza (~60 g)', 'pza')
             ]),
             dish('Agua de limón', '🍋', [
               ing('agua', 300),
@@ -459,7 +460,7 @@ window.createDefaultMenus = function () {
               ing('aceite_aerosol', 5)
             ]),
             dish('Tortilla de maíz', '🌽', [
-              ing('tortilla', 66, '3 piezas')
+              ing('tortilla', 1, '1 pieza (~30 g)', 'pza')
             ]),
             dish('Ensalada de verduras', '🥗', [
               ing('lechuga', 45, '1 taza'),
@@ -602,7 +603,7 @@ window.createDefaultMenus = function () {
               ing('cilantro', 1)
             ]),
             dish('Bolillo', '🥖', [
-              ing('bolillo', 60, '1 pieza')
+              ing('bolillo', 1, '1 pieza (~60 g)', 'pza')
             ]),
             dish('Agua de melón', '🍈', [
               ing('agua', 200),
@@ -672,7 +673,7 @@ window.createDefaultMenus = function () {
               { portionMode: 'amount', consumedAmount: 30, consumedUnit: 'ml' }
             ),
             dish('Bolillo', '🥖', [
-              ing('bolillo', 30.8, '½ pieza')
+              ing('bolillo', 1, '1 pieza (~60 g)', 'pza')
             ]),
             dish('Agua de limón', '🍋', [
               ing('agua', 300),
